@@ -1,494 +1,717 @@
 /**
- * AirCast - app.js
- * UI controller: packet encoding, Web Audio TX/RX, loopback, WAV export,
- * classroom card, BER sweep, and live visualizers.
+ * AirCast / app.js
+ * UI controller for framing, synthesis, transmission, loopback, WAV export,
+ * the receiver card, the measured sweep and the verification badges.
+ * All state is local to this module; nothing is persisted or sent anywhere.
  */
 (function () {
   'use strict';
   const DSP = window.AirCastDSP;
   const Viz = window.AirCastViz;
+  const AQI = window.AirCastAQI;
 
-  // ── State ─────────────────────────────────────────────────
+  const $ = s => document.querySelector(s);
+  const $$ = s => Array.from(document.querySelectorAll(s));
+  const setText = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = String(txt); };
+  const setHtml = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+
   let profileId = 'audible';
   let currentLang = 'en';
   let currentFrame = null;
   let currentPCM = null;
+  let currentPayloadBytes = null;
   let currentSampleRate = 44100;
-  let audioCtx = null;
-  let txSource = null;
-  let micStream = null;
-  let analyser = null;
-  let listenRaf = 0;
-  let isListening = false;
-
-  // Visualizers
+  let lastDemodResult = null;
+  let lastEstimateSnr = null;
+  let lastInjectedSnr = null;
+  let txAudioCtx = null, micAudioCtx = null;
+  let txSource = null, micStream = null, analyser = null;
+  let listenRaf = 0, isListening = false, listenFrame = 0;
+  let micPending = false, micGeneration = 0, txGeneration = 0, txRaf = 0, txReadyTimer = 0;
+  let toastTimer = 0, cardGeneration = 0;
   let scope, waterfall, berChart;
+  let initialized = false;
+  let payloadTimer = 0;
 
-  // ── Preset payloads ───────────────────────────────────────
-  const PRESETS = {
-    quiz: JSON.stringify({
-      type: "quiz",
-      title: { en: "Newton's Laws - Quick Check", es: "Leyes de Newton - Evaluación", hi: "न्यूटन के नियम - त्वरित जाँच" },
-      question: {
-        en: "A 5 kg block accelerates at 3 m/s². What is the net force?  F = m·a",
-        es: "Un bloque de 5 kg acelera a 3 m/s². ¿Cuál es la fuerza neta?  F = m·a",
-        hi: "5 किग्रा का ब्लॉक 3 m/s² से त्वरित होता है। नेट बल क्या है?  F = m·a"
-      },
-      formula: "F = m \\cdot a = 5 \\times 3 = 15\\,\\text{N}",
-      options: {
-        en: ["10 N", "15 N", "25 N", "30 N"],
-        es: ["10 N", "15 N", "25 N", "30 N"],
-        hi: ["10 N", "15 N", "25 N", "30 N"]
-      },
-      answer: 1,
-      hint: { en: "Multiply mass × acceleration.", es: "Multiplica masa × aceleración.", hi: "द्रव्यमान × त्वरण गुणा करें।" }
-    }, null, 2),
+  // Presets are compact on purpose. Each payload byte becomes two 7-bit
+  // codewords, and each 2 bits of the expanded frame consumes one symbol, so
+  // a long JSON document would produce an impractically long waveform.
+  const PRESETS = Object.freeze({
+    quiz: '{"type":"quiz","q":{"en":"5 kg at 3 m/s^2: force?","es":"5 kg a 3 m/s^2: fuerza?","hi":"5 kg, 3 m/s^2: बल?"},"f":"F=ma=15 N","o":["10 N","15 N","25 N"],"a":1,"h":{"en":"m*a","es":"m*a","hi":"m*a"}}',
+    beacon: '{"type":"beacon","id":"SYN-0427","triage":"synthetic","loc":"none","ttl":4,"msg":{"en":"demo only","es":"solo demo","hi":"केवल प्रदर्शन"}}',
+    token: '{"type":"credential","issuer":"local example","badge":"level 1 example","proof":"unsigned, not an issued credential"}',
+  });
 
-    beacon: JSON.stringify({
-      type: "beacon",
-      id: "BEACON-0427",
-      station_id: "DEMO-01",
-      triage: "SYNTHETIC - supplies requested",
-      message: { en: "Need bandages + water at north gate", es: "Necesito vendas + agua en puerta norte", hi: "उत्तरी गेट पर पट्टियाँ + पानी चाहिए" },
-      ts: "2026-11-03T14:30:00Z",
-      ttl_hops: 4
-    }, null, 2),
+  function escHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/`/g, '&#96;');
+  }
 
-    token: JSON.stringify({
-      type: "credential",
-      issuer: "Local Example Session",
-      recipient: "anonymous-demo",
-      badge: "Acoustic Modem - Level 1",
-      issued: "2026-11-03",
-      proof: "Unsigned example, not an authenticated identity",
-      ecc: "Hamming(7,4) protected payload"
-    }, null, 2),
-  };
+  function toast(msg) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+  }
 
-  // ── DOM refs ──────────────────────────────────────────────
-  const $ = s => document.querySelector(s);
-  const $$ = s => [...document.querySelectorAll(s)];
+  function setStatus(id, text, state) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'status-item' + (state ? ' status-' + state : '');
+  }
 
-  // ── Init ──────────────────────────────────────────────────
+  // ---------------------------------------------------------------- init
   function init() {
+    if (initialized) return true;
+    initialized = true;
     scope = new Viz.Oscilloscope($('#scopeCanvas'));
     waterfall = new Viz.Waterfall($('#waterfallCanvas'));
     berChart = new Viz.BERChart($('#berCanvas'));
-
     bindEvents();
-    $('#btnSignedIdentity')?.addEventListener('click', async () => {
-      try {
-        const credential = await window.AirCastPrivacy.createCredential();
-        applyPayload(JSON.stringify({ type: "signed_identity", credential }), 'token');
-        toast('Anonymous identity signed locally. No personal fields or persistence.');
-      } catch (_) { toast('WebCrypto identity requires a supported secure context'); }
-    });
+    setStatus('statusEngine', 'Engine: loaded', 'ok');
+    setStatus('statusScope', 'Scope: software loopback', '');
     applyPayload(PRESETS.quiz, 'quiz');
     setProfile('audible');
     onResize();
     window.addEventListener('resize', onResize);
+    const suspendMedia = () => { stopTransmit(); stopListening(); clearTimeout(payloadTimer); };
+    window.addEventListener('pagehide', suspendMedia);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) suspendMedia(); });
+    return true;
   }
 
-  function onResize() { scope.draw(); waterfall.drawStatic(); berChart.draw(); }
-
-  // ── Profile switching ─────────────────────────────────────
-  function setProfile(id) {
-    profileId = id;
-    $$('#profileSwitcher .pill').forEach(b => b.classList.toggle('active', b.dataset.profile === id));
-    const labels = { audible: 'Audible Classroom Chime (1.8-4.2 kHz)', ultrasonic: 'Near-Ultrasonic Whisper (16.5-19.5 kHz)', stress: 'Noisy Multipath Stress-Test' };
-    $('#profileHint').textContent = 'Profile: ' + (labels[id] || id);
-    const cc = $('#channelControls');
-    cc.style.display = (id === 'stress') ? 'flex' : 'none';
-    rebuildPacket();
+  function onResize() {
+    if (scope) scope.draw();
+    if (waterfall) waterfall.drawStatic();
+    if (berChart) berChart.draw();
+    if (AQI && AQI.getStation()) AQI.renderForecastChart(AQI.getStation());
   }
+
+  // ---------------------------------------------------------------- profile
   function getProfile() { return DSP.PROFILES[profileId]; }
 
-  // ── Payload handling ──────────────────────────────────────
-  function applyPayload(text, presetKey) {
-    $('#payloadInput').value = text;
-    if (presetKey) {
-      $$('.preset-bar .chip').forEach(c => c.classList.toggle('active', c.dataset.preset === presetKey));
-    }
+  function setProfile(id) {
+    if (!DSP.PROFILES[id]) throw new RangeError('Unknown profile: ' + id);
+    profileId = id;
+    $$('#profileSwitcher .pill').forEach(b => {
+      const active = b.dataset.profile === id;
+      b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active));
+    });
+    const p = DSP.PROFILES[id];
+    setText('profileHint', p.label + ' | ' + Math.round(p.freqs[0]) + ' to ' +
+      Math.round(p.freqs[5]) + ' Hz | ' + p.sampleRate + ' Hz');
+    const cc = $('#channelControls');
+    if (cc) cc.hidden = (id !== 'stress');
+    if (id !== 'stress') $('#channelEnabled').checked = false;
+    setText('berStatus', $('#channelEnabled').checked
+      ? 'Channel impairment enabled for loopback.'
+      : 'Clean channel: loopback uses synthesis only.');
+    $$('#channelControls input[type="range"]').forEach(input => { input.disabled = !$('#channelEnabled').checked; });
+    waterfall.setProfile(p);
     rebuildPacket();
+  }
+
+  // ---------------------------------------------------------------- payload
+  function applyPayload(text, presetKey) {
+    const input = $('#payloadInput');
+    if (input) input.value = text;
+    $$('.preset-bar .chip[data-preset]').forEach(c => {
+      const on = c.dataset.preset === presetKey;
+      c.classList.toggle('active', on);
+      c.setAttribute('aria-pressed', String(on));
+    });
+    clearTimeout(payloadTimer);
+    payloadTimer = 0;
+    rebuildPacket();
+  }
+
+  function setFrameInvalid(reason) {
+    currentFrame = null; currentPCM = null; currentPayloadBytes = null;
+    setText('payloadBytesHint', reason);
+    setText('frameBadge', 'Invalid');
+    const badge = $('#frameBadge');
+    if (badge) badge.className = 'badge badge-err';
+    $$('#btnTransmit, #btnWav, #btnLoopback, #btnAudit').forEach(b => { b.disabled = true; });
+    setHtml('frameDiagnostics', '<div class="diag-item diag-bad"><span class="diag-k">Frame</span><span class="diag-v">' + escHtml(reason) + '</span></div>');
+    ['segLen', 'segPayload', 'segCrc', 'kvFrameSize', 'kvEncSize', 'kvPreamble', 'kvDataTime',
+      'kvDuration', 'kvBitrate', 'kvNetRate', 'kvCarriers', 'kvBaud', 'kvSampleRate',
+      'hexDump', 'bitStream', 'symbolTable'].forEach(id => setText(id, 'n/a'));
+    if (scope) scope.setData(null, 44100);
+    if (waterfall) waterfall.clear();
   }
 
   function rebuildPacket() {
     try { rebuildPacketUnchecked(); }
-    catch (_) {
-      currentFrame = null; currentPCM = null;
-      $('#payloadBytesHint').textContent = 'Payload exceeds the bounded local waveform profile';
-    }
+    catch (err) { setFrameInvalid(err && err.message ? err.message : 'Frame rejected'); }
+  }
+
+  // Typing debounces the rebuild for 200 ms; any action that consumes frame
+  // state flushes a pending rebuild first so transmit, export, loopback and
+  // state reads never act on a payload the composer no longer shows.
+  function flushPendingPayload() {
+    if (!payloadTimer) return;
+    clearTimeout(payloadTimer);
+    payloadTimer = 0;
+    rebuildPacket();
+  }
+
+  function hexBytes(hi, lo) {
+    return (hi & 0xFF).toString(16).padStart(2, '0') + ' ' + (lo & 0xFF).toString(16).padStart(2, '0');
   }
 
   function rebuildPacketUnchecked() {
-    const text = $('#payloadInput').value;
+    const text = $('#payloadInput') ? $('#payloadInput').value : '';
     const bytes = DSP.strToBytes(text);
     const { frame, encoded, crc } = DSP.buildFrame(bytes);
-    currentFrame = frame;
-
     const profile = getProfile();
     const synth = DSP.synthesizePCM(frame, profile);
+    currentFrame = frame;
     currentPCM = synth.pcm;
+    currentPayloadBytes = bytes;
     currentSampleRate = synth.sampleRate;
 
-    // Update inspector
-    $('#payloadBytesHint').textContent = bytes.length + ' bytes · ' + frame.length + ' B frame';
-    $('#segLen').textContent = ((encoded.length >> 8) & 0xFF).toString(16).padStart(2, '0') + ' ' + (encoded.length & 0xFF).toString(16).padStart(2, '0');
-    $('#segPayload').textContent = bytes.length + ' B';
-    $('#segCrc').textContent = ((crc >> 8) & 0xFF).toString(16).padStart(2, '0') + ' ' + (crc & 0xFF).toString(16).padStart(2, '0');
-    $('#frameBadge').textContent = frame.length + ' B frame';
-    $('#frameBadge').className = 'badge badge-ok';
+    $$('#btnTransmit, #btnWav, #btnLoopback, #btnAudit').forEach(b => { b.disabled = false; });
+    setText('payloadBytesHint', bytes.length + ' payload bytes | ' + frame.length + ' B frame | ' + synth.numSymbols + ' symbols');
+    setText('segLen', hexBytes(encoded.length >> 8, encoded.length));
+    setText('segPayload', bytes.length + ' B payload');
+    setText('segCrc', hexBytes(crc >>> 24, crc >>> 16) + ' ' + hexBytes(crc >>> 8, crc));
+    setText('frameBadge', frame.length + ' B frame');
+    const badge = $('#frameBadge');
+    if (badge) badge.className = 'badge badge-ok';
 
-    const durMs = DSP.estimateDurationMs(frame.length, profile);
-    const bps = DSP.estimateBitrate(frame.length, profile);
-    $('#kvFrameSize').textContent = frame.length + ' bytes';
-    $('#kvEncSize').textContent = encoded.length + ' bytes (Hamming 7/4)';
-    $('#kvDuration').textContent = durMs + ' ms';
-    $('#kvBitrate').textContent = bps + ' bps';
-    $('#kvCarriers').textContent = profile.freqs.map(f => Math.round(f)).join(', ') + ' Hz';
-    $('#kvBaud').textContent = profile.baudMs + ' ms / symbol (4-FSK)';
+    const preambleMs = (synth.preambleSamples / synth.sampleRate) * 1000;
+    const dataMs = (synth.numSymbols * synth.symSamples / synth.sampleRate) * 1000;
+    const durMs = preambleMs + dataMs;
+    const actualMs = (synth.pcm.length / synth.sampleRate) * 1000;
+    setText('kvFrameSize', frame.length + ' bytes');
+    setText('kvEncSize', encoded.length + ' codewords (2 per payload byte)');
+    setText('kvPreamble', preambleMs.toFixed(1) + ' ms chirp (' + synth.preambleSamples + ' samples)');
+    setText('kvDataTime', dataMs.toFixed(1) + ' ms (' + synth.numSymbols + ' symbols)');
+    setText('kvDuration', durMs.toFixed(1) + ' ms');
+    setText('kvBitrate', DSP.estimateBitrate(frame.length, profile) + ' bit/s gross frame');
+    setText('kvNetRate', DSP.estimatePayloadRate(bytes.length, profile) + ' bit/s net payload');
+    setText('kvCarriers', DSP.getDataFreqs(profile).map(f => Math.round(f)).join(', ') + ' Hz');
+    setText('kvBaud', profile.baudMs + ' ms per symbol (4-FSK, 2 bits)');
+    setText('kvSampleRate', synth.sampleRate + ' Hz (Nyquist ' + Math.round(synth.sampleRate / 2) + ' Hz)');
 
-    $('#hexDump').textContent = DSP.frameToHexDump(frame);
-    $('#bitStream').textContent = DSP.bitStreamStr(frame).slice(0, 1200) + (frame.length > 150 ? ' …' : '');
+    // Hex dump is explicitly capped so a large payload cannot flood the DOM.
+    const hexCap = 2048;
+    const dump = bytesToHexCapped(frame, hexCap);
+    setText('hexDump', dump.text);
+    setHtml('hexDumpCount', dump.shown + ' of ' + frame.length + ' bytes');
+    const bitStr = DSP.bitStreamStr(frame);
+    setText('bitStream', bitStr.length > 1200 ? bitStr.slice(0, 1200) + ' ...' : bitStr);
 
-    // Symbol table
     const bits = DSP.frameToBits(frame);
     const symbols = DSP.bitsToSymbols(bits);
     const freqs = DSP.getDataFreqs(profile);
     let symStr = '';
     for (let i = 0; i < Math.min(symbols.length, 80); i++) {
       const s = symbols[i];
-      symStr += `S${String(i).padStart(3, '0')}: ${s.toString(2).padStart(2, '0')} → ${Math.round(freqs[s])} Hz\n`;
+      symStr += 'S' + String(i).padStart(3, '0') + ': ' + s.toString(2).padStart(2, '0') +
+        ' -> ' + Math.round(freqs[s]) + ' Hz\n';
     }
-    if (symbols.length > 80) symStr += `… +${symbols.length - 80} symbols`;
-    symStr += `\nTotal: ${symbols.length} symbols · ${bits.length} bits`;
-    $('#symbolTable').textContent = symStr;
+    if (symbols.length > 80) symStr += '... +' + (symbols.length - 80) + ' symbols';
+    symStr += '\nTotal: ' + symbols.length + ' symbols | ' + bits.length + ' bits';
+    setText('symbolTable', symStr);
 
-    // Update visualizers with new PCM
+    renderFrameDiagnostics(bytes, frame, encoded, crc, synth, profile, durMs, actualMs);
     scope.setData(currentPCM, currentSampleRate);
     waterfall.buildFromPCM(currentPCM, currentSampleRate, profile);
   }
 
-  // ── Toast ─────────────────────────────────────────────────
-  let toastTimer = 0;
-  function toast(msg) {
-    const el = $('#toast');
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  function bytesToHexCapped(frame, cap) {
+    const n = Math.min(frame.length, cap);
+    const parts = new Array(n);
+    for (let i = 0; i < n; i++) parts[i] = frame[i].toString(16).padStart(2, '0');
+    return { text: parts.join(' ') + (n < frame.length ? ' ... (+' + (frame.length - n) + ' bytes omitted)' : ''), shown: n };
   }
 
-  // ── Transmit ──────────────────────────────────────────────
+  function renderFrameDiagnostics(bytes, frame, encoded, crc, synth, profile, durMs, actualMs) {
+    const parsed = DSP.parseFrame(frame);
+    const nyquist = profile.sampleRate / 2;
+    const inner = DSP.getDataFreqs(profile);
+    const rows = [
+      { k: 'CRC-32 verify', v: parsed.ok ? 'pass 0x' + crc.toString(16).padStart(8, '0') : 'fail', bad: !parsed.ok },
+      { k: 'Payload round trip', v: DSP.bytesToStr(parsed.payload || new Uint8Array()) === DSP.bytesToStr(bytes) ? 'exact' : 'mismatch', bad: !parsed.ok },
+      { k: 'SECDED parity', v: encoded.every(c => DSP.parity8(c) === 0) ? 'all even' : 'invalid', bad: !encoded.every(c => DSP.parity8(c) === 0) },
+      { k: 'Frame SHA-256', v: DSP.sha256Hex(frame).slice(0, 19) + '...', bad: false },
+      { k: 'ECC expansion', v: (encoded.length / Math.max(1, bytes.length)).toFixed(2) + 'x airtime bytes', bad: false },
+      { k: 'Nyquist headroom', v: Math.round(nyquist - Math.max(...inner)) + ' Hz below limit', bad: Math.max(...inner) >= nyquist },
+      { k: 'Min carrier spacing', v: Math.round(Math.min(...inner.slice(1).map((f, i) => f - inner[i]))) + ' Hz', bad: false },
+      { k: 'Goertzel bin width', v: (profile.sampleRate / synth.symSamples).toFixed(1) + ' Hz', bad: false },
+      { k: 'Duration check', v: Math.abs(durMs - actualMs) < 1e-6 ? 'exact' : 'mismatch', bad: Math.abs(durMs - actualMs) >= 1e-6 },
+      { k: 'PCM peak', v: peakOf(synth.pcm).toFixed(3) + ' (no clipping)', bad: peakOf(synth.pcm) > 1 },
+    ];
+    setHtml('frameDiagnostics', rows.map(r =>
+      '<div class="diag-item' + (r.bad ? ' diag-bad' : '') + '"><span class="diag-k">' +
+      escHtml(r.k) + '</span><span class="diag-v">' + escHtml(r.v) + '</span></div>').join(''));
+  }
+
+  function peakOf(pcm) {
+    let m = 0;
+    for (let i = 0; i < pcm.length; i++) if (Number.isFinite(pcm[i]) && Math.abs(pcm[i]) > m) m = Math.abs(pcm[i]);
+    return m;
+  }
+
+  // ---------------------------------------------------------------- transmit
   async function transmit() {
-    if (!currentPCM) return;
+    flushPendingPayload();
+    if (!currentPCM) { toast('No valid frame to transmit'); return false; }
     stopTransmit();
+    const generation = txGeneration;
+    const ACtx = window.AudioContext || window.webkitAudioContext;
+    if (!ACtx) { toast('Web Audio is unavailable in this browser'); return false; }
+    const pcm = currentPCM, sampleRate = currentSampleRate, frameLength = currentFrame.length;
+    let context;
     try {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: currentSampleRate });
-      if (audioCtx.state === 'suspended') await audioCtx.resume();
-    } catch (e) { toast('AudioContext error: ' + e.message); return; }
-
-    const buf = audioCtx.createBuffer(1, currentPCM.length, currentSampleRate);
-    buf.getChannelData(0).set(currentPCM);
-    txSource = audioCtx.createBufferSource();
-    txSource.buffer = buf;
-    txSource.connect(audioCtx.destination);
-
-    $('#txBadge').textContent = 'Transmitting…';
-    $('#txBadge').className = 'badge badge-warn';
-    $('#btnTransmit').disabled = true;
-    $('#btnStopTx').disabled = false;
-
-    // Animate playhead
-    const startTime = audioCtx.currentTime;
-    const duration = currentPCM.length / currentSampleRate;
-    let raf = 0;
-    function tick() {
-      if (!audioCtx) return;
-      const elapsed = audioCtx.currentTime - startTime;
-      const samp = Math.floor(elapsed * currentSampleRate);
-      scope.setPlayhead(samp);
-      if (elapsed < duration + 0.15) raf = requestAnimationFrame(tick);
+      context = new ACtx({ sampleRate });
+      txAudioCtx = context;
+      if (context.state === 'suspended') await context.resume();
+      if (generation !== txGeneration) { await context.close(); return false; }
+      const buffer = context.createBuffer(1, pcm.length, sampleRate);
+      buffer.getChannelData(0).set(pcm);
+      const source = context.createBufferSource();
+      txSource = source;
+      source.buffer = buffer;
+      source.connect(context.destination);
+      const startTime = context.currentTime;
+      const duration = pcm.length / sampleRate;
+      setText('txBadge', 'Transmitting');
+      $('#txBadge').className = 'badge badge-warn';
+      $('#btnTransmit').disabled = true;
+      $('#btnStopTx').disabled = false;
+      function tick() {
+        if (generation !== txGeneration || txSource !== source) return;
+        const elapsed = context.currentTime - startTime;
+        scope.setPlayhead(Math.floor(elapsed * sampleRate));
+        if (elapsed < duration + 0.15) txRaf = requestAnimationFrame(tick);
+      }
+      txRaf = requestAnimationFrame(tick);
+      source.onended = () => {
+        if (generation !== txGeneration) return;
+        cancelAnimationFrame(txRaf); txRaf = 0;
+        txSource = null; txAudioCtx = null;
+        Promise.resolve(context.close()).catch(() => {});
+        scope.setPlayhead(-1);
+        setText('txBadge', 'Done'); $('#txBadge').className = 'badge badge-ok';
+        $('#btnTransmit').disabled = !currentPCM; $('#btnStopTx').disabled = true;
+        txReadyTimer = setTimeout(() => {
+          setText('txBadge', 'Ready'); $('#txBadge').className = 'badge badge-idle';
+        }, 1600);
+      };
+      source.start();
+      toast('Transmitting ' + frameLength + ' B frame (' + Math.round(duration * 1000) + ' ms)');
+      return true;
+    } catch (e) {
+      if (generation === txGeneration) { stopTransmit(); toast('AudioContext error: ' + e.message); }
+      else if (context) Promise.resolve(context.close()).catch(() => {});
+      return false;
     }
-    raf = requestAnimationFrame(tick);
-
-    txSource.onended = () => {
-      cancelAnimationFrame(raf);
-      scope.setPlayhead(-1);
-      $('#txBadge').textContent = 'Done';
-      $('#txBadge').className = 'badge badge-ok';
-      $('#btnTransmit').disabled = false;
-      $('#btnStopTx').disabled = true;
-      setTimeout(() => { $('#txBadge').textContent = 'Ready'; $('#txBadge').className = 'badge badge-idle'; }, 1600);
-    };
-    txSource.start();
-    toast('Transmitting ' + currentFrame.length + ' B frame (' + Math.round(duration * 1000) + ' ms)');
   }
 
   function stopTransmit() {
+    txGeneration++;
+    cancelAnimationFrame(txRaf); txRaf = 0;
+    clearTimeout(txReadyTimer); txReadyTimer = 0;
     try { if (txSource) { txSource.onended = null; txSource.stop(); } } catch (_) {}
     txSource = null;
-    if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
-    scope.setPlayhead(-1);
-    $('#btnTransmit').disabled = false;
-    $('#btnStopTx').disabled = true;
-    $('#txBadge').textContent = 'Ready';
-    $('#txBadge').className = 'badge badge-idle';
+    if (txAudioCtx) { try { Promise.resolve(txAudioCtx.close()).catch(() => {}); } catch (_) {} txAudioCtx = null; }
+    if (scope) scope.setPlayhead(-1);
+    const btn = $('#btnTransmit'), stop = $('#btnStopTx');
+    if (btn) btn.disabled = !currentPCM;
+    if (stop) stop.disabled = true;
+    setText('txBadge', 'Ready');
+    const badge = $('#txBadge'); if (badge) badge.className = 'badge badge-idle';
   }
 
-  // ── WAV export ────────────────────────────────────────────
   function exportWAV() {
-    if (!currentPCM) return;
-    const blob = DSP.encodeWAV(currentPCM, currentSampleRate);
+    flushPendingPayload();
+    if (!currentPCM) { toast('No valid frame to export'); return; }
+    let blob;
+    try { blob = DSP.encodeWAV(currentPCM, currentSampleRate); }
+    catch (e) { toast('WAV export rejected: ' + e.message); return; }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = 'aircast-packet-' + Date.now() + '.wav';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    toast('WAV downloaded (' + Math.round(blob.size / 1024) + ' KB)');
+    toast('WAV downloaded (' + Math.round(blob.size / 1024) + ' KB, 16-bit PCM)');
   }
 
-  // ── Microphone listener ───────────────────────────────────
+  // The audit file is a deterministic JSON record: SHA-256 digests of the
+  // payload, frame and PCM plus the parameters needed to reproduce them.
+  // No clock or environment fields are included, so two exports of the same
+  // frame are byte-identical.
+  function exportAudit() {
+    flushPendingPayload();
+    if (!currentFrame || !currentPCM || !currentPayloadBytes) {
+      toast('No valid frame to audit'); return null;
+    }
+    let report;
+    try { report = DSP.buildAuditReport(currentPayloadBytes, currentFrame, currentPCM, getProfile()); }
+    catch (e) { toast('Audit export rejected: ' + e.message); return null; }
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'aircast-audit-' + Date.now() + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast('Audit JSON downloaded (frame sha ' + report.frameSha256.slice(0, 16) + '...)');
+    return report;
+  }
+
+  // ---------------------------------------------------------------- microphone
   async function toggleListen() {
-    if (isListening) { stopListening(); return; }
+    if (isListening) { stopListening(); return false; }
+    if (micPending) return false;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('Microphone capture needs a secure context and device permission'); return false;
+    }
+    micPending = true;
+    const generation = ++micGeneration;
+    $('#btnListen').disabled = true;
+    let stream, context;
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    } catch (e) { toast('Microphone access denied: ' + e.message); return; }
-
-    const ACtx = window.AudioContext || window.webkitAudioContext;
-    audioCtx = new ACtx();
-    if (audioCtx.state === 'suspended') await audioCtx.resume();
-
-    const src = audioCtx.createMediaStreamSource(micStream);
-    analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.15;
-    src.connect(analyser);
-
-    isListening = true;
-    $('#btnListen').textContent = '■ Stop Listening';
-    $('#btnListen').classList.add('active');
-    $('#rxBadge').textContent = 'Listening…';
-    $('#rxBadge').className = 'badge badge-warn';
-
-    waterfall.clear();
-    const freqData = new Uint8Array(analyser.frequencyBinCount);
-    const timeData = new Uint8Array(analyser.fftSize);
-
-    function loop() {
-      if (!isListening) return;
-      analyser.getByteFrequencyData(freqData);
-      analyser.getByteTimeDomainData(timeData);
-      waterfall.pushAnalyserData(freqData);
-      // Lightweight time-domain scope update (throttled)
-      if (Math.random() < 0.15) {
-        const pcm = new Float32Array(timeData.length);
-        for (let i = 0; i < timeData.length; i++) pcm[i] = (timeData[i] - 128) / 128;
-        scope.setData(pcm, audioCtx.sampleRate);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: {
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      } });
+      if (generation !== micGeneration || document.hidden) {
+        stream.getTracks().forEach(t => t.stop()); return false;
+      }
+      const ACtx = window.AudioContext || window.webkitAudioContext;
+      if (!ACtx) throw new Error('Web Audio is unavailable');
+      context = new ACtx();
+      if (context.state === 'suspended') await context.resume();
+      if (generation !== micGeneration || document.hidden) {
+        stream.getTracks().forEach(t => t.stop()); await context.close(); return false;
+      }
+      const source = context.createMediaStreamSource(stream);
+      const meter = context.createAnalyser();
+      meter.fftSize = 2048; meter.smoothingTimeConstant = 0.15;
+      source.connect(meter);
+      micStream = stream; micAudioCtx = context; analyser = meter;
+      isListening = true; listenFrame = 0;
+      setText('btnListen', 'Stop spectral monitor');
+      $('#btnListen').classList.add('active');
+      setText('rxBadge', 'Spectral monitor only'); $('#rxBadge').className = 'badge badge-warn';
+      waterfall.setProfile(getProfile()); waterfall.clear();
+      const frequency = new Uint8Array(meter.frequencyBinCount), time = new Uint8Array(meter.fftSize);
+      function loop() {
+        if (!isListening || generation !== micGeneration) return;
+        meter.getByteFrequencyData(frequency); meter.getByteTimeDomainData(time);
+        waterfall.pushAnalyserData(frequency, context.sampleRate);
+        if (listenFrame++ % 6 === 0) {
+          const pcm = new Float32Array(time.length);
+          for (let i = 0; i < time.length; i++) pcm[i] = (time[i] - 128) / 128;
+          scope.setData(pcm, context.sampleRate);
+        }
+        listenRaf = requestAnimationFrame(loop);
       }
       listenRaf = requestAnimationFrame(loop);
+      toast('Spectral monitor active. This is not packet decoding.');
+      return true;
+    } catch (e) {
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (context) { try { await context.close(); } catch (_) {} }
+      if (generation === micGeneration) { stopListening(); toast('Microphone monitor unavailable: ' + e.message); }
+      return false;
+    } finally {
+      if (generation === micGeneration) { micPending = false; $('#btnListen').disabled = false; }
     }
-    listenRaf = requestAnimationFrame(loop);
-    toast('Listening via microphone - waterfall is live');
   }
 
   function stopListening() {
-    isListening = false;
-    cancelAnimationFrame(listenRaf);
+    micGeneration++; micPending = false; isListening = false;
+    cancelAnimationFrame(listenRaf); listenRaf = 0;
     if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-    if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+    if (micAudioCtx) { try { Promise.resolve(micAudioCtx.close()).catch(() => {}); } catch (_) {} micAudioCtx = null; }
     analyser = null;
-    $('#btnListen').textContent = '🎙 Listen via Microphone';
-    $('#btnListen').classList.remove('active');
-    $('#rxBadge').textContent = 'Idle';
-    $('#rxBadge').className = 'badge badge-idle';
+    setText('btnListen', 'Listen via microphone');
+    const button = $('#btnListen'); if (button) { button.classList.remove('active'); button.disabled = false; }
+    setText('rxBadge', lastDemodResult ? 'Last result retained' : 'Awaiting signal');
+    $('#rxBadge').className = lastDemodResult && lastDemodResult.parsed.ok ? 'badge badge-ok' : 'badge badge-idle';
   }
 
-  // ── Loopback simulation ───────────────────────────────────
+  // ---------------------------------------------------------------- loopback
+  function channelOptions() {
+    const enabled = $('#channelEnabled') ? $('#channelEnabled').checked : false;
+    if (!enabled) return null;
+    const snrDb = readFinite('snrSlider', 12, -100, 100);
+    const echoMs = readFinite('echoDelay', 0, 0, 1000);
+    const echoAtten = readFinite('echoAtten', 0, 0, 1);
+    return {
+      snrDb,
+      multipathDelayMs: echoMs > 0 ? echoMs : 0,
+      multipathAtten: echoAtten > 0 ? echoAtten : 0,
+      seed: 42,
+    };
+  }
+
+  function readFinite(id, fallback, min, max) {
+    const el = document.getElementById(id);
+    const v = el ? parseFloat(el.value) : NaN;
+    return Number.isFinite(v) && v >= min && v <= max ? v : fallback;
+  }
+
   function runLoopback() {
-    if (!currentPCM) return;
-    const snrDb = parseFloat($('#snrSlider').value);
-    const echoMs = parseFloat($('#echoDelay').value);
-    const echoAtten = parseFloat($('#echoAtten').value);
+    flushPendingPayload();
+    if (!currentPCM) { toast('No valid frame for loopback'); return; }
     const profile = getProfile();
-
-    // Allow stress-test overrides even if profile isn't 'stress'
-    const noisy = DSP.simulateChannel(currentPCM, currentSampleRate, {
-      snrDb: snrDb,
-      multipathDelayMs: echoMs > 0 ? echoMs : null,
-      multipathAtten: echoAtten > 0 ? echoAtten : null,
-    });
-
-    // Update visualizers with noisy signal
+    const opts = channelOptions();
+    const noisy = opts ? DSP.simulateChannel(currentPCM, currentSampleRate, opts) : currentPCM;
     scope.setData(noisy, currentSampleRate);
     waterfall.buildFromPCM(noisy, currentSampleRate, profile);
-
-    // Demodulate
     const result = DSP.demodulate(noisy, profile);
-    const estSnr = DSP.estimateSNR(result.energies);
-    renderReceiver(result, estSnr, snrDb);
-    toast(`Loopback: SNR ${snrDb} dB → est. ${estSnr.toFixed(1)} dB, CRC ${result.parsed.ok ? '✓ PASS' : '✗ FAIL'}`);
+    const contrast = DSP.estimateSNR(result.energies);
+    lastDemodResult = result;
+    lastEstimateSnr = contrast;
+    lastInjectedSnr = opts ? opts.snrDb : null;
+    renderReceiver(result, contrast, lastInjectedSnr);
+    const channelLabel = opts ? 'input SNR ' + opts.snrDb + ' dB' : 'clean channel';
+    toast('Loopback (' + channelLabel + '): CRC ' + (result.parsed.ok ? 'pass' : 'fail') +
+      ', ' + result.parsed.corrections.length + ' corrections');
+    return result;
   }
 
-  // ── Receiver rendering ────────────────────────────────────
-  function renderReceiver(result, estSnr, injectedSnr) {
+  // Each Hamming codeword occupies one frame byte starting at offset 4, so a
+  // correction at codeword index k highlights the eight received bits of
+  // frame byte 4+k. This replaces the old always-false highlight stub.
+  function correctedBitSet(parsed) {
+    const set = new Set();
+    if (!parsed || !parsed.corrections) return set;
+    for (const c of parsed.corrections) {
+      const codewordIndex = c.byteIdx * 2 + c.nibble;
+      const frameByte = 4 + codewordIndex;
+      for (let b = 0; b < 8; b++) set.add(frameByte * 8 + b);
+    }
+    return set;
+  }
+
+  function renderReceiver(result, contrast, injectedSnr) {
     const p = result.parsed;
-
-    // Symbol lock
-    const lockOk = p && p.ok !== undefined;
-    $('#kvLock').innerHTML = lockOk
-      ? `<span style="color:var(--emerald)">● LOCK</span> · ${result.numSymbols} symbols`
-      : `<span style="color:var(--amber)">○ SEARCH</span>`;
-    $('#kvSnrEst').textContent = (isFinite(estSnr) ? estSnr.toFixed(1) : ' - ') + ' dB' + (injectedSnr != null ? ` (injected ${injectedSnr} dB)` : '');
-    if (p) {
-      $('#kvCrcCheck').innerHTML = p.ok
-        ? `<span style="color:var(--emerald)">✓ PASS</span> <span style="color:var(--text-muted)">0x${p.calcCrc.toString(16).padStart(4, '0').toUpperCase()}</span>`
-        : `<span style="color:#f87171">✗ FAIL</span> <span style="color:var(--text-muted)">rx 0x${(p.rxCrc||0).toString(16).padStart(4,'0').toUpperCase()} ≠ calc 0x${(p.calcCrc||0).toString(16).padStart(4,'0').toUpperCase()}</span>`;
-      const n = p.corrections ? p.corrections.length : 0;
-      $('#kvCorrections').innerHTML = n > 0
-        ? `<span style="color:var(--emerald)">${n} single-bit error(s) corrected ✓</span>`
-        : (p.ok ? `<span style="color:var(--text-muted)">0 - clean</span>` : `<span style="color:var(--amber)">0 (uncorrectable)</span>`);
-    }
-
-    $('#rxBadge').textContent = p && p.ok ? 'Decoded ✓' : (p ? 'CRC FAIL' : 'No frame');
-    $('#rxBadge').className = p && p.ok ? 'badge badge-ok' : 'badge badge-err';
-
-    // Bit viz
-    const bits = result.bits || [];
-    let bitHtml = bits.slice(0, 400).map((b, i) => {
-      // Check if this bit was part of a corrected codeword
-      const byteIdx = Math.floor(i / 8);
-      const isCorrected = p && p.corrections && p.corrections.some(c => {
-        // correction byteIdx refers to encoded payload index; approximate
-        return false; // per-bit highlight via correction log instead
-      });
-      return `<span class="bit ${b ? 'bit-1' : 'bit-0'}">${b}</span>`;
-    }).join('');
-    if (bits.length > 400) bitHtml += `<span style="font:11px var(--mono);color:var(--text-dim);margin-left:6px;">+${bits.length - 400} bits</span>`;
-    $('#rxBitViz').innerHTML = `<div class="bit-row">${bitHtml}</div>`;
-    $('#rxBits').textContent = bits.slice(0, 600).join('') + (bits.length > 600 ? ' …' : '') || ' - ';
-
-    // Correction log
-    if (p && p.corrections && p.corrections.length) {
-      $('#correctionLog').innerHTML = p.corrections.map(c =>
-        `<span style="color:var(--emerald)">✔ Byte ${c.byteIdx} nibble ${c.nibble} - bit ${c.errorPos} flipped (syndrome corrected)</span>`
-      ).join('<br>');
-    } else if (p && !p.ok) {
-      $('#correctionLog').innerHTML = `<span style="color:#f87171">Uncorrectable errors - frame failed CRC. Try higher SNR.</span>`;
+    const markerOk = result.frame.length >= 2 && result.frame[0] === DSP.FRAME_MARKER[0] &&
+      result.frame[1] === DSP.FRAME_MARKER[1];
+    const markerHex = DSP.FRAME_MARKER.map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+    setHtml('kvLock', markerOk
+      ? '<span style="color:var(--emerald)">marker ' + markerHex + ' found</span> | ' + result.numSymbols + ' symbols'
+      : '<span style="color:var(--red)">marker absent</span> | ' + result.numSymbols + ' symbols');
+    setText('kvSnrEst', (Number.isFinite(contrast) ? contrast.toFixed(1) : 'n/a') + ' dB in-band contrast' +
+      (injectedSnr != null ? ' (input ' + injectedSnr + ' dB)' : ''));
+    if (p.ok) {
+      setHtml('kvCrcCheck', '<span style="color:var(--emerald)">pass</span> <span style="color:var(--text-dim)">0x' +
+        p.calcCrc.toString(16).padStart(8, '0').toUpperCase() + '</span>');
     } else {
-      $('#correctionLog').textContent = 'No errors - clean channel.';
+      setHtml('kvCrcCheck', '<span style="color:var(--red)">fail</span> <span style="color:var(--text-dim)">rx 0x' +
+        (p.rxCrc || 0).toString(16).padStart(8, '0').toUpperCase() + ' / calc 0x' +
+        (p.calcCrc || 0).toString(16).padStart(8, '0').toUpperCase() + '</span>');
     }
+    const n = p.corrections ? p.corrections.length : 0;
+    const bad = p.detected ? p.detected.length : 0;
+    setHtml('kvCorrections', n > 0
+      ? '<span style="color:var(--emerald)">' + n + ' single-bit error(s) corrected</span>' +
+        (bad > 0 ? ' <span style="color:var(--red)">+ ' + bad + ' uncorrectable</span>' : '')
+      : (bad > 0 ? '<span style="color:var(--red)">' + bad + ' uncorrectable codeword(s)</span>'
+        : (p.ok ? '<span style="color:var(--text-dim)">0, clean frame</span>' : '<span style="color:var(--amber)">0 (uncorrectable)</span>')));
+    setText('kvSymbolCount', result.numSymbols + ' decisions | ' + result.bits.length + ' raw bits | ' + result.frame.length + ' frame bytes');
+    setText('receiverNote', p.reason === 'OK' ? 'Frame decoded with known symbol alignment. CRC is an integrity check, not authentication.'
+      : 'Decode failed: ' + p.reason + '. The detector assumes known symbol alignment, not live timing acquisition.');
 
-    // Classroom card - try to parse JSON
-    renderClassroomCard(result.payloadStr, p && p.ok);
+    setText('rxBadge', p.ok ? 'Decoded' : 'CRC fail');
+    $('#rxBadge').className = p.ok ? 'badge badge-ok' : 'badge badge-err';
+
+    const bits = result.bits || [];
+    const corrected = correctedBitSet(p);
+    const shown = Math.min(bits.length, 400);
+    let bitHtml = '';
+    for (let i = 0; i < shown; i++) {
+      bitHtml += '<span class="bit ' + (bits[i] ? 'bit-1' : 'bit-0') +
+        (corrected.has(i) ? ' bit-corrected' : '') + '" title="bit ' + i + '">' + bits[i] + '</span>';
+    }
+    if (bits.length > shown) bitHtml += '<span style="font:10px var(--mono);color:var(--text-dim);margin-left:6px;">+' +
+      (bits.length - shown) + ' bits</span>';
+    setHtml('rxBitViz', '<div class="bit-row">' + bitHtml + '</div>');
+    setText('rxBits', bits.slice(0, 600).join('') + (bits.length > 600 ? ' ...' : '') || 'n/a');
+
+    const logRows = [];
+    if (p.corrections && p.corrections.length) {
+      for (const c of p.corrections) {
+        logRows.push('<span style="color:var(--emerald)">payload byte ' + c.byteIdx + ', nibble ' + c.nibble +
+          (c.errorPos === 7 ? ', parity bit flipped' : ', codeword bit ' + c.errorPos + ' flipped') + '</span>');
+      }
+    }
+    if (p.detected && p.detected.length) {
+      for (const dd of p.detected.slice(0, 12)) {
+        logRows.push('<span style="color:var(--red)">payload byte ' + dd.byteIdx + ', nibble ' + dd.nibble +
+          ', uncorrectable damage (syndrome ' + dd.syndrome + ')</span>');
+      }
+      if (p.detected.length > 12) {
+        logRows.push('<span style="color:var(--red)">+ ' + (p.detected.length - 12) + ' more uncorrectable codewords</span>');
+      }
+    }
+    if (logRows.length) {
+      setHtml('correctionLog', logRows.join('<br>'));
+    } else if (!p.ok) {
+      setHtml('correctionLog', '<span style="color:var(--red)">No valid single-bit correction. Reason: ' +
+        escHtml(p.reason) + '</span>');
+    } else {
+      setText('correctionLog', 'No errors. Clean channel.');
+    }
+    renderClassroomCard(result.payloadStr, p.ok);
   }
 
-  let cardGeneration = 0;
+  // ---------------------------------------------------------------- card
   async function renderClassroomCard(payloadStr, crcOk) {
     const generation = ++cardGeneration;
-    const card = $('#classroomCard');
     if (!payloadStr || !crcOk) {
-      $('#cardTitle').textContent = 'Classroom Receiver';
-      $('#cardBadge').textContent = crcOk === false ? 'CRC failed' : 'No packet';
+      setText('cardTitle', 'Classroom receiver');
+      setText('cardBadge', crcOk === false ? 'CRC failed' : 'No packet');
       $('#cardBadge').className = crcOk === false ? 'badge badge-err' : 'badge badge-idle';
-      $('#cardBody').innerHTML = '<p>Transmit or run loopback to decode a classroom packet.</p>';
-      $('#cardQuiz').innerHTML = '';
+      setHtml('cardBody', '<p>No verified payload to display.</p>');
+      setHtml('cardQuiz', '');
       return;
     }
-
     let obj = null;
-    try { obj = JSON.parse(payloadStr); } catch (_) {
-      // Plain text
-      $('#cardTitle').textContent = 'Decoded Text';
-      $('#cardBadge').textContent = 'CRC integrity passed';
+    try { obj = JSON.parse(payloadStr); } catch (_) { obj = null; }
+    if (obj === null) {
+      setText('cardTitle', 'Decoded text');
+      setText('cardBadge', 'CRC integrity passed');
       $('#cardBadge').className = 'badge badge-ok';
-      $('#cardBody').innerHTML = `<p style="color:var(--text);white-space:pre-wrap;word-break:break-word;">${escHtml(payloadStr)}</p>`;
-      $('#cardQuiz').innerHTML = '';
+      setHtml('cardBody', '<p style="white-space:pre-wrap;word-break:break-word;">' + escHtml(payloadStr) + '</p>');
+      setHtml('cardQuiz', '');
       return;
     }
-
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-      $('#cardTitle').textContent = 'Decoded JSON value';
-      $('#cardBadge').textContent = 'CRC integrity passed';
-      $('#cardBody').textContent = JSON.stringify(obj);
-      $('#cardQuiz').innerHTML = '';
+    if (typeof obj !== 'object' || Array.isArray(obj)) {
+      setText('cardTitle', 'Decoded JSON value');
+      setText('cardBadge', 'CRC integrity passed');
+      $('#cardBadge').className = 'badge badge-ok';
+      setText('cardBody', JSON.stringify(obj));
+      setHtml('cardQuiz', '');
       return;
     }
-    if (obj.type === 'quiz') {
-      $('#cardTitle').textContent = getLocalized(obj.title);
-      $('#cardBadge').textContent = 'Quiz Packet ✓';
-      $('#cardBadge').className = 'badge badge-ok';
-      const q = getLocalized(obj.question);
-      const hint = obj.hint ? getLocalized(obj.hint) : '';
-      $('#cardBody').innerHTML = `
-        <p style="color:var(--text);font-weight:600;">${escHtml(q)}</p>
-        ${obj.formula ? `<p style="font:12px var(--mono);background:var(--bg-raised);border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:var(--amber);">${escHtml(obj.formula)}</p>` : ''}
-        ${hint ? `<p style="font-size:11px;color:var(--text-dim);">💡 ${escHtml(hint)}</p>` : ''}
-      `;
-      const opts = getLocalizedArray(obj.options);
-      const ans = Number.isInteger(obj.answer) && obj.answer >= 0 && obj.answer < opts.length ? obj.answer : -1;
-      $('#cardQuiz').innerHTML = opts.map((o, i) =>
-        `<div class="quiz-opt" data-idx="${i}" data-ans="${ans}"><span class="qo-letter">${String.fromCharCode(65 + i)}</span><span>${escHtml(o)}</span></div>`
-      ).join('');
-      // Bind quiz clicks
-      $$('#cardQuiz .quiz-opt').forEach(el => {
-        el.addEventListener('click', () => {
-          const idx = parseInt(el.dataset.idx, 10), ans2 = parseInt(el.dataset.ans, 10);
-          $$('#cardQuiz .quiz-opt').forEach(x => { x.classList.remove('correct', 'wrong'); });
-          if (idx === ans2) el.classList.add('correct');
-          else { el.classList.add('wrong'); const correct = $(`#cardQuiz .quiz-opt[data-idx="${ans2}"]`); if (correct) correct.classList.add('correct'); }
-        });
-      });
-    } else if (obj.type === 'signed_identity') {
-      $('#cardTitle').textContent = 'Anonymous Local Identity';
-      $('#cardBadge').textContent = 'Checking signature';
-      $('#cardBody').textContent = JSON.stringify(obj.credential, null, 2);
-      $('#cardQuiz').innerHTML = '';
-      const valid = await window.AirCastPrivacy.verifyCredential(obj.credential);
+    if (obj.type === 'quiz') renderQuizCard(obj);
+    else if (obj.type === 'signed_identity') {
+      setText('cardTitle', 'Anonymous local key');
+      setText('cardBadge', 'Checking signature');
+      $('#cardBadge').className = 'badge badge-warn';
+      setText('cardBody', JSON.stringify(obj.credential, null, 2));
+      setHtml('cardQuiz', '');
+      let valid = false;
+      try { valid = await window.AirCastPrivacy.verifyCredential(obj.credential); } catch (_) { valid = false; }
       if (generation !== cardGeneration) return;
-      $('#cardBadge').textContent = valid ? 'Local signature valid' : 'Invalid signature';
+      setText('cardBadge', valid ? 'Ephemeral key signature valid' : 'Signature invalid');
       $('#cardBadge').className = valid ? 'badge badge-ok' : 'badge badge-err';
     } else if (obj.type === 'beacon') {
-      $('#cardTitle').textContent = '🚨 Emergency Beacon - ' + escHtml(obj.id || '');
-      $('#cardBadge').textContent = 'Beacon ✓';
-      $('#cardBadge').className = 'badge badge-ok';
-      const msg = obj.message ? getLocalized(obj.message) : '';
-      $('#cardBody').innerHTML = `
-        <div style="display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font:11px var(--mono);">
-          <span style="color:var(--text-muted)">GPS</span><span>${escHtml(obj.gps ? obj.gps.lat + ', ' + obj.gps.lon + ' · ' + obj.gps.alt_m + ' m' : ' - ')}</span>
-          <span style="color:var(--text-muted)">Triage</span><span style="color:var(--amber);font-weight:700;">${escHtml(obj.triage || ' - ')}</span>
-          <span style="color:var(--text-muted)">TTL</span><span>${escHtml(obj.ttl_hops ?? ' - ')} hops</span>
-          <span style="color:var(--text-muted)">Time</span><span>${escHtml(obj.ts || ' - ')}</span>
-        </div>
-        ${msg ? `<p style="margin-top:8px;color:var(--text);">“${escHtml(msg)}”</p>` : ''}
-      `;
-      $('#cardQuiz').innerHTML = '';
+      setText('cardTitle', 'Synthetic mesh beacon');
+      setText('cardBadge', 'Fixture, not a real alert');
+      $('#cardBadge').className = 'badge badge-warn';
+      const msg = obj.message || obj.msg ? getLocalized(obj.message || obj.msg) : '';
+      setHtml('cardBody',
+        '<dl class="kv-grid">' +
+        row('Beacon id', obj.id) + row('Station', obj.station_id || 'DEMO') +
+        row('Triage', obj.triage) + row('Location', obj.location || obj.loc || 'not included') +
+        row('TTL', obj.ttl_hops !== undefined ? obj.ttl_hops : obj.ttl) +
+        row('Timestamp', obj.ts || 'synthetic') + '</dl>' +
+        (msg ? '<p style="margin-top:8px;">' + escHtml(msg) + '</p>' : ''));
+      setHtml('cardQuiz', '');
     } else if (obj.type === 'credential') {
-      $('#cardTitle').textContent = '🔐 ' + escHtml(obj.badge || 'Credential');
-      $('#cardBadge').textContent = 'Unsigned example';
-      $('#cardBadge').className = 'badge badge-ok';
-      $('#cardBody').innerHTML = `
-        <div style="display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font:11px var(--mono);">
-          <span style="color:var(--text-muted)">Issuer</span><span>${escHtml(obj.issuer || ' - ')}</span>
-          <span style="color:var(--text-muted)">Recipient</span><span>${escHtml(obj.recipient || ' - ')}</span>
-          <span style="color:var(--text-muted)">Issued</span><span>${escHtml(obj.issued || ' - ')}</span>
-          <span style="color:var(--text-muted)">ECC</span><span style="color:var(--emerald)">${escHtml(obj.ecc || ' - ')}</span>
-        </div>
-        ${obj.proof ? `<p style="margin-top:8px;font:10px var(--mono);color:var(--text-dim);word-break:break-all;">${escHtml(obj.proof)}</p>` : ''}
-      `;
-      $('#cardQuiz').innerHTML = '';
+      setText('cardTitle', 'Unsigned example object');
+      setText('cardBadge', 'Not an issued credential');
+      $('#cardBadge').className = 'badge badge-warn';
+      setHtml('cardBody', '<dl class="kv-grid">' +
+        row('Issuer', obj.issuer) + row('Recipient', obj.recipient) +
+        row('Issued', obj.issued) + row('Protection', obj.ecc) +
+        row('Proof', obj.proof) + '</dl>');
+      setHtml('cardQuiz', '');
+    } else if (obj.type === 'AIRCAST_AQI_TELEMETRY') {
+      setText('cardTitle', 'Synthetic telemetry packet');
+      setText('cardBadge', 'Fixture, not a live feed');
+      $('#cardBadge').className = 'badge badge-warn';
+      setHtml('cardBody', '<dl class="kv-grid">' +
+        row('Fixture', obj.station) + row('Composite AQI', obj.composite_aqi) +
+        row('Dominant sub-index', obj.dominant_pollutant) +
+        row('Curve peak', obj.curve_peak_aqi) + row('Curve hours', obj.curve_hours) +
+        row('Clinical use', String(obj.clinical_use)) + row('EPA feed', String(obj.epa_feed)) + '</dl>');
+      setHtml('cardQuiz', '');
     } else {
-      $('#cardTitle').textContent = 'Decoded JSON';
-      $('#cardBadge').textContent = 'CRC integrity passed';
+      setText('cardTitle', 'Decoded JSON');
+      setText('cardBadge', 'CRC integrity passed');
       $('#cardBadge').className = 'badge badge-ok';
-      $('#cardBody').innerHTML = `<pre style="font:11px var(--mono);white-space:pre-wrap;word-break:break-word;color:var(--text);margin:0;">${escHtml(JSON.stringify(obj, null, 2))}</pre>`;
-      $('#cardQuiz').innerHTML = '';
+      setHtml('cardBody', '<pre style="font:11px var(--mono);white-space:pre-wrap;word-break:break-word;margin:0;">' +
+        escHtml(JSON.stringify(obj, null, 2)) + '</pre>');
+      setHtml('cardQuiz', '');
     }
+  }
+
+  function row(k, v) {
+    return '<dt>' + escHtml(k) + '</dt><dd>' + escHtml(v == null ? 'n/a' : v) + '</dd>';
+  }
+
+  function renderQuizCard(obj) {
+    const title = obj.title || { en: 'Decoded physics quiz' };
+    setText('cardTitle', getLocalized(title));
+    setText('cardBadge', 'Quiz packet');
+    $('#cardBadge').className = 'badge badge-ok';
+    const q = getLocalized(obj.question || obj.q);
+    const hint = obj.hint || obj.h ? getLocalized(obj.hint || obj.h) : '';
+    const formula = obj.formula || obj.f;
+    setHtml('cardBody',
+      '<p style="font-weight:600;color:var(--text);">' + escHtml(q) + '</p>' +
+      (formula ? '<p style="font:11.5px var(--mono);background:var(--bg-raised);border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:var(--amber);">' + escHtml(formula) + '</p>' : '') +
+      (hint ? '<p style="font-size:11px;color:var(--text-dim);">Hint: ' + escHtml(hint) + '</p>' : ''));
+    const opts = getLocalizedArray(obj.options || obj.o);
+    const answerValue = obj.answer !== undefined ? obj.answer : obj.a;
+    const ans = Number.isInteger(answerValue) && answerValue >= 0 && answerValue < opts.length ? answerValue : -1;
+    // Real buttons give keyboard focus and Enter/Space activation for free.
+    // Grading reports text in a status line plus a per-option verdict label,
+    // so the result never depends on colour alone (WCAG 1.4.1 / 2.1.1).
+    const optsHtml = opts.map((o, i) =>
+      '<button type="button" class="quiz-opt" data-idx="' + i + '"' + (ans < 0 ? ' disabled' : '') +
+      '><span class="qo-letter">' + String.fromCharCode(65 + i) + '</span><span>' + escHtml(o) + '</span></button>').join('');
+    setHtml('cardQuiz', optsHtml +
+      '<div class="quiz-status" id="quizStatus" role="status" aria-live="polite">' +
+      (ans < 0 ? 'This packet declares no valid answer; options are display only.' : '') + '</div>');
+    if (ans < 0) return;
+    const letter = i => String.fromCharCode(65 + i);
+    const mark = (el, label) => {
+      if (!el) return;
+      const s = document.createElement('span');
+      s.className = 'qo-verdict';
+      s.textContent = '(' + label + ')';
+      el.appendChild(s);
+    };
+    $$('#cardQuiz .quiz-opt').forEach(el => el.addEventListener('click', () => {
+      const idx = parseInt(el.dataset.idx, 10);
+      $$('#cardQuiz .quiz-opt').forEach(x => {
+        x.classList.remove('correct', 'wrong');
+        const v = x.querySelector('.qo-verdict');
+        if (v) v.remove();
+      });
+      const correct = $('#cardQuiz .quiz-opt[data-idx="' + ans + '"]');
+      if (idx === ans) {
+        el.classList.add('correct');
+        mark(el, 'correct');
+        setText('quizStatus', 'Correct. Option ' + letter(idx) + ' is the answer.');
+      } else {
+        el.classList.add('wrong');
+        mark(el, 'wrong');
+        if (correct) {
+          correct.classList.add('correct');
+          mark(correct, 'correct answer');
+        }
+        setText('quizStatus', 'Wrong. The correct answer is option ' + letter(ans) + '.');
+      }
+    }));
   }
 
   function getLocalized(map) {
     if (typeof map === 'string') return map;
-    if (!map || typeof map !== 'object') return String(map);
+    if (map === null || map === undefined) return '';
+    if (typeof map !== 'object') return String(map);
     return map[currentLang] || map.en || Object.values(map)[0] || '';
   }
   function getLocalizedArray(map) {
@@ -497,137 +720,278 @@
     const candidate = map[currentLang] || map.en || Object.values(map)[0];
     return Array.isArray(candidate) ? candidate : [];
   }
-  function escHtml(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
 
-  // ── BER sweep ─────────────────────────────────────────────
-  async function runBerSweep() {
+  // ---------------------------------------------------------------- sweep
+  async function runBerSweep(options = {}) {
     const btn = $('#btnBerSweep');
-    btn.disabled = true; btn.textContent = 'Running…';
-    $('#berStatus').textContent = 'Running 50 trials per SNR point…';
-    const text = $('#payloadInput').value || 'Hello AirCast';
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    const text = $('#payloadInput') ? $('#payloadInput').value : 'AirCast';
     const profile = getProfile();
-    const snrPoints = [-5, -2, 0, 3, 6, 9, 12, 16, 20, 25];
-    const trialsPerPoint = 50;
-
-    const results = await DSP.runBERSweep(text, profile, snrPoints, trialsPerPoint, ({ done, total }) => {
-      $('#berStatus').textContent = `Sweeping… ${done}/${total} SNR points`;
-    });
-
-    berChart.setData(results);
-    $('#berStatus').textContent = `Done - ${snrPoints.length} points × ${trialsPerPoint} trials. Green = Hamming(7,4) ECC, amber = uncoded baseline.`;
-    btn.disabled = false; btn.textContent = 'Run 50-trial SNR Sweep';
-    toast('BER sweep complete');
+    const snrPoints = options.snrPoints || [-5, -2, 0, 3, 6, 9, 12, 16, 20, 25];
+    let trials = options.trialsPerPoint ?? 50;
+    setText('berStatus', 'Running ' + trials + ' trials at each of ' + snrPoints.length + ' SNR points...');
+    try {
+      if (options.trialsPerPoint === undefined) {
+        const payloadBytes = DSP.strToBytes(text).length;
+        const sampleWork = DSP.sampleCounts(8 + payloadBytes * 2, profile).total +
+          DSP.sampleCounts(8 + payloadBytes, profile).total;
+        const budgetTrials = Math.floor(20000000 / (sampleWork * snrPoints.length));
+        if (budgetTrials < 1) throw new RangeError('Sweep payload is too long; shorten it first');
+        trials = Math.min(50, budgetTrials);
+        setText('berStatus', 'Running ' + trials + ' trials at each of ' + snrPoints.length + ' SNR points');
+      }
+      const results = await DSP.runBERSweep(text, profile, snrPoints, trials, ({ done, total }) => {
+        setText('berStatus', 'Measured ' + done + ' / ' + total + ' SNR points');
+      });
+      berChart.setData(results);
+      const totals = results.reduce((a, r) => ({
+        coded: a.coded + r.codedSuccesses, uncoded: a.uncoded + r.uncodedSuccesses,
+      }), { coded: 0, uncoded: 0 });
+      setText('berStatus', 'Done. Profile ' + profile.id + ', ' + DSP.strToBytes(text).length + ' payload bytes. ' + snrPoints.length + ' points x ' + trials + ' trials = ' +
+        (snrPoints.length * trials) + ' trials per branch. Coded successes ' + totals.coded +
+        ', uncoded successes ' + totals.uncoded + '. Coded airtime ' +
+        results[0].codedDurationMs.toFixed(1) + ' ms vs uncoded ' +
+        results[0].uncodedDurationMs.toFixed(1) + ' ms.');
+      toast('Measured sweep complete');
+      return results;
+    } catch (e) {
+      setText('berStatus', 'Sweep rejected: ' + e.message);
+      toast('Sweep rejected: ' + e.message);
+      return null;
+    } finally {
+      btn.disabled = false;
+    }
   }
 
-  // ── Self-test ─────────────────────────────────────────────
+  // ---------------------------------------------------------------- self-test
   function selfTest() {
     const checks = [];
-    function assert(name, cond) { checks.push({ name, ok: !!cond }); }
-
-    // CRC
-    assert('CRC-16 empty', DSP.crc16(new Uint8Array([])) === 0xFFFF);
-    assert('CRC-16 "123456789" == 0x29B1', DSP.crc16(DSP.strToBytes('123456789')) === 0x29B1);
-    // Hamming round-trip
+    const assert = (name, cond) => checks.push({ name, ok: !!cond });
+    assert('CRC-32 empty', DSP.crc32(new Uint8Array([])) === 0);
+    assert('CRC-32 check value', DSP.crc32(DSP.strToBytes('123456789')) === 0xCBF43926);
+    let allBytes = true;
     for (let b = 0; b < 256; b++) {
-      const enc = DSP.hammingEncode(new Uint8Array([b]));
-      const dec = DSP.hammingDecode(enc);
-      if (dec.bytes[0] !== b) { assert(`Hamming round-trip byte ${b}`, false); break; }
+      if (DSP.hammingDecode(DSP.hammingEncode(Uint8Array.of(b))).bytes[0] !== b) { allBytes = false; break; }
     }
-    assert('Hamming round-trip 0x00..0xFF', true);
-    // Single-bit correction
-    {
-      const enc = DSP.hammingEncode(new Uint8Array([0xA5]));
-      const corrupted = new Uint8Array(enc);
-      corrupted[0] ^= 0x04; // flip one bit
-      const dec = DSP.hammingDecode(corrupted);
-      assert('Hamming single-bit correction', dec.bytes[0] === 0xA5);
+    assert('Hamming round trip 0x00..0xFF', allBytes);
+    let allSingle = true;
+    for (let n = 0; n < 16 && allSingle; n++) {
+      for (let bit = 0; bit < 7; bit++) {
+        if (DSP.hammingDecode7bits(DSP.hammingEncode4bits(n) ^ (1 << bit)).nibble !== n) { allSingle = false; break; }
+      }
     }
-    // Frame round-trip
-    {
-      const payload = DSP.strToBytes('Hello AirCast!');
-      const { frame } = DSP.buildFrame(payload);
-      const parsed = DSP.parseFrame(frame);
-      assert('Frame CRC OK', parsed.ok);
-      assert('Frame payload match', DSP.bytesToStr(parsed.payload) === 'Hello AirCast!');
+    assert('All 112 single-bit corrections', allSingle);
+    const payload = DSP.strToBytes('Hello AirCast!');
+    const built = DSP.buildFrame(payload);
+    const parsed = DSP.parseFrame(built.frame);
+    assert('Frame CRC pass', parsed.ok);
+    assert('Frame payload exact', parsed.payload && DSP.bytesToStr(parsed.payload) === 'Hello AirCast!');
+    const broken = built.frame.slice(); broken[4] ^= 1;
+    assert('Corrected codeword still passes CRC', DSP.parseFrame(broken).ok);
+    const profile = DSP.PROFILES.audible;
+    const synth = DSP.synthesizePCM(DSP.buildFrame(DSP.strToBytes('loopback test 123')).frame, profile);
+    const res = DSP.demodulate(synth.pcm, profile);
+    assert('Clean PCM loopback CRC pass', res.parsed.ok);
+    assert('Clean PCM loopback payload', res.payloadStr === 'loopback test 123');
+    const blob = DSP.encodeWAV(Float32Array.from([0, 0.5, -0.5, 1, -1]), 44100);
+    assert('WAV header plus 10 bytes', blob.size === 54 && blob.type === 'audio/wav');
+    const timed = DSP.synthesizePCM(built.frame, profile);
+    assert('Estimated duration matches PCM', Math.abs(DSP.estimateDurationMs(built.frame.length, profile) -
+      timed.pcm.length / timed.sampleRate * 1000) < 1e-9);
+    assert('All profiles below Nyquist', Object.values(DSP.PROFILES).every(p => DSP.validateProfile(p)));
+    assert('SHA-256 check value', DSP.sha256Hex(DSP.strToBytes('abc')) ===
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    assert('SHA-256 empty input', DSP.sha256Hex(new Uint8Array(0)) ===
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    let allDouble = true;
+    for (let n = 0; n < 16 && allDouble; n++) {
+      const enc = DSP.secdedEncode4bits(n);
+      for (let i = 0; i < 8 && allDouble; i++) {
+        for (let j = i + 1; j < 8 && allDouble; j++) {
+          if (!DSP.secdedDecodeByte(enc ^ (1 << i) ^ (1 << j)).doubleError) allDouble = false;
+        }
+      }
     }
-    // Modem loopback (clean)
-    {
-      const payload = DSP.strToBytes('loopback test 123');
-      const { frame } = DSP.buildFrame(payload);
-      const profile = DSP.PROFILES.audible;
-      const synth = DSP.synthesizePCM(frame, profile);
-      const res = DSP.demodulate(synth.pcm, profile);
-      assert('Clean loopback CRC pass', res.parsed.ok);
-      assert('Clean loopback payload', res.payloadStr === 'loopback test 123');
+    assert('All 448 two-bit detections', allDouble);
+    let allSingle8 = true;
+    for (let n = 0; n < 16 && allSingle8; n++) {
+      const enc = DSP.secdedEncode4bits(n);
+      for (let bit = 0; bit < 8; bit++) {
+        const r = DSP.secdedDecodeByte(enc ^ (1 << bit));
+        if (r.doubleError || r.nibble !== n) { allSingle8 = false; break; }
+      }
     }
-    // WAV header
-    {
-      const pcm = new Float32Array([0, 0.5, -0.5, 1, -1]);
-      const blob = DSP.encodeWAV(pcm, 44100);
-      assert('WAV blob size = 44 + 10 bytes', blob.size === 44 + 10);
-      assert('WAV mime type', blob.type === 'audio/wav');
-    }
+    assert('All 128 single-bit corrections incl parity', allSingle8);
+    const doubleFrame = built.frame.slice(); doubleFrame[4] ^= 3;
+    assert('Two-bit frame damage is flagged', DSP.parseFrame(doubleFrame).detected.length > 0 &&
+      DSP.parseFrame(doubleFrame).ok === false);
+    const audit = DSP.buildAuditReport(payload, built.frame, DSP.synthesizePCM(built.frame, profile).pcm, profile);
+    assert('Audit report deterministic', JSON.stringify(audit) === JSON.stringify(
+      DSP.buildAuditReport(payload, built.frame, DSP.synthesizePCM(built.frame, profile).pcm, profile)));
+    assert('Audit digests match inputs', audit.frameSha256 === DSP.sha256Hex(built.frame) &&
+      audit.payloadSha256 === DSP.sha256Hex(payload));
+    assert('AQI check value', AQI.calcPm25Aqi(12.0) === 56);
+    assert('AQI high band capped', AQI.calcPm25Aqi(600) === 500);
+    assert('AQI rejects NaN', AQI.calcPm25Aqi(NaN) === null);
+    assert('Curve is 48 samples over 96 h', AQI.STATIONS.every(s => s.curve.length === 48) &&
+      AQI.CURVE_STEP_HOURS === 2);
 
     const ok = checks.every(c => c.ok);
-    $('#footerStatus').textContent = checks.map(c => (c.ok ? '✓' : '✗') + ' ' + c.name).join('  ·  ');
-    $('#footerStatus').style.color = ok ? 'var(--emerald)' : '#f87171';
-    toast(ok ? 'Self-test: all ' + checks.length + ' checks passed ✓' : 'Self-test: some checks failed');
-    return ok;
+    const footer = $('#footerStatus');
+    if (footer) {
+      footer.textContent = (ok ? 'pass ' : 'fail ') + checks.filter(c => c.ok).length + ' / ' + checks.length + ' checks';
+      footer.style.color = ok ? 'var(--emerald)' : 'var(--red)';
+    }
+    setStatus('statusSelfTest', ok ? 'Self-test: ' + checks.length + ' / ' + checks.length + ' pass' :
+      'Self-test: ' + checks.filter(c => !c.ok).length + ' failed', ok ? 'ok' : 'err');
+    toast(ok ? 'Self-test: all ' + checks.length + ' checks passed' : 'Self-test: failures reported');
+    return { ok, checks };
   }
 
-  // ── Event bindings ────────────────────────────────────────
+  async function privacyCheck() {
+    setStatus('statusPrivacy', 'Privacy check: running', '');
+    try {
+      const boundary = await window.AirCastPrivacy.createBoundary();
+      const packet = { version: 1, sequence: 0, intent: 'measure', level: 'ok', value: 7 };
+      const envelope = await boundary.seal(packet);
+      const opened = await boundary.open(envelope);
+      let replayRejected = false;
+      try { await boundary.open(envelope); } catch (_) { replayRejected = true; }
+      const ok = JSON.stringify(opened) === JSON.stringify(packet) && replayRejected &&
+        window.AirCastPrivacy.validatePacket({ ...packet, extra: 1 }) === false;
+      setStatus('statusPrivacy', ok ? 'Privacy check: AES-GCM and replay pass' : 'Privacy check: failed', ok ? 'ok' : 'err');
+      toast(ok ? 'Local AES-GCM round trip and replay rejection verified' : 'Privacy boundary check failed');
+      return ok;
+    } catch (e) {
+      setStatus('statusPrivacy', 'Privacy check: unavailable', 'err');
+      toast('Privacy check needs WebCrypto: ' + e.message);
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------- shortcuts
+  // WCAG 2.1.4: single-key shortcuts exist, they can be turned off with the
+  // Keys checkbox, and they never fire while a text-editing control or
+  // editable region has focus. Non-editing controls (checkboxes, radios,
+  // sliders, buttons) do not absorb keystrokes, so focus there must not
+  // disable the shortcuts. Modified keys (ctrl, alt, meta) are ignored so
+  // browser and OS shortcuts keep working. Repeat events are ignored.
+  const SHORTCUTS = Object.freeze({
+    t: 'transmit', s: 'stop', l: 'loopback', w: 'wav', a: 'audit', b: 'sweep', m: 'mic',
+  });
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'checkbox', 'radio', 'range', 'button', 'submit', 'reset',
+    'file', 'image', 'hidden', 'color',
+  ]);
+  function isTextEditingTarget(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT') return !NON_TEXT_INPUT_TYPES.has((el.type || 'text').toLowerCase());
+    return false;
+  }
+  function shortcutsOn() {
+    const toggle = $('#shortcutsEnabled');
+    return !toggle || toggle.checked;
+  }
+  function runShortcut(action) {
+    switch (action) {
+      case 'transmit': transmit(); break;
+      case 'stop': stopTransmit(); if (isListening) stopListening(); break;
+      case 'loopback': runLoopback(); break;
+      case 'wav': exportWAV(); break;
+      case 'audit': exportAudit(); break;
+      case 'sweep': runBerSweep(); break;
+      case 'mic': toggleListen(); break;
+    }
+  }
+  function onKeydown(e) {
+    if (!e.key || e.key.length !== 1 || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    if (isTextEditingTarget(t) ||
+        (t && typeof t.closest === 'function' && t.closest('[contenteditable="true"]'))) return;
+    if (!shortcutsOn()) return;
+    const action = SHORTCUTS[e.key.toLowerCase()];
+    if (!action) return;
+    e.preventDefault();
+    runShortcut(action);
+  }
+
+  // ---------------------------------------------------------------- events
   function bindEvents() {
-    // Profile
+    document.addEventListener('keydown', onKeydown);
+    const scToggle = $('#shortcutsEnabled');
+    if (scToggle) scToggle.addEventListener('change', () =>
+      toast(scToggle.checked ? 'Keyboard shortcuts on' : 'Keyboard shortcuts off'));
     $$('#profileSwitcher .pill').forEach(b => b.addEventListener('click', () => setProfile(b.dataset.profile)));
-    // Presets
-    $$('.preset-bar .chip').forEach(c => c.addEventListener('click', () => applyPayload(PRESETS[c.dataset.preset], c.dataset.preset)));
-    // Payload input
-    let debounce = 0;
+    $$('.preset-bar .chip[data-preset]').forEach(c => c.addEventListener('click', () =>
+      applyPayload(PRESETS[c.dataset.preset], c.dataset.preset)));
     $('#payloadInput').addEventListener('input', () => {
-      $$('.preset-bar .chip').forEach(c => c.classList.remove('active'));
-      clearTimeout(debounce);
-      debounce = setTimeout(rebuildPacket, 250);
+      $$('.preset-bar .chip[data-preset]').forEach(c => {
+        c.classList.remove('active');
+        c.setAttribute('aria-pressed', 'false');
+      });
+      clearTimeout(payloadTimer);
+      payloadTimer = setTimeout(() => {
+        payloadTimer = 0;
+        rebuildPacket();
+      }, 200);
     });
-    // TX
     $('#btnTransmit').addEventListener('click', transmit);
     $('#btnStopTx').addEventListener('click', stopTransmit);
     $('#btnWav').addEventListener('click', exportWAV);
-    // Listen
+    $('#btnAudit').addEventListener('click', exportAudit);
     $('#btnListen').addEventListener('click', toggleListen);
-    // Loopback
     $('#btnLoopback').addEventListener('click', runLoopback);
-    // Channel sliders
-    $('#snrSlider').addEventListener('input', e => $('#snrVal').textContent = e.target.value + ' dB');
-    $('#echoDelay').addEventListener('input', e => $('#echoDelayVal').textContent = e.target.value + ' ms');
-    $('#echoAtten').addEventListener('input', e => $('#echoAttenVal').textContent = parseFloat(e.target.value).toFixed(2));
-    // BER sweep
     $('#btnBerSweep').addEventListener('click', runBerSweep);
-    // Lang tabs
+    $('#footerSelfTest').addEventListener('click', e => { e.preventDefault(); selfTest(); });
+    $('#btnPrivacyDemo').addEventListener('click', privacyCheck);
+    $('#btnSignedIdentity').addEventListener('click', async () => {
+      try {
+        const credential = await window.AirCastPrivacy.createCredential();
+        applyPayload(JSON.stringify({ type: 'signed_identity', credential }), null);
+        toast('Anonymous key generated locally. No personal fields or persistence.');
+      } catch (_) { toast('Signed key generation needs a supported secure context'); }
+    });
+    $('#channelEnabled').addEventListener('change', () => {
+      const enabled = $('#channelEnabled').checked;
+      $$('#channelControls input[type="range"]').forEach(el => { el.disabled = !enabled; });
+      setText('berStatus', enabled ? 'Channel impairment enabled for loopback.' : 'Clean channel: loopback uses synthesis only.');
+    });
+    [['snrSlider', 'snrVal', v => v + ' dB'], ['echoDelay', 'echoDelayVal', v => v + ' ms'],
+      ['echoAtten', 'echoAttenVal', v => Number(v).toFixed(2)]].forEach(([src, dst, fmt]) => {
+      $('#' + src).addEventListener('input', e => setText(dst, fmt(e.target.value)));
+    });
+    $('#btnScopeFull').addEventListener('click', () => { if (scope && currentPCM) scope.setView(0, currentPCM.length); });
+    $('#btnScopeZoom').addEventListener('click', () => {
+      if (!scope || !currentPCM) return;
+      const sym = Math.round((getProfile().baudMs / 1000) * currentSampleRate);
+      const start = Math.round((getProfile().preambleMs / 1000) * currentSampleRate);
+      scope.setView(start, sym * 3);
+    });
     $$('#langTabs .lang-tab').forEach(t => t.addEventListener('click', () => {
       currentLang = t.dataset.lang;
-      $$('#langTabs .lang-tab').forEach(x => x.classList.toggle('active', x === t));
-      // Re-render card if we have a decoded payload
-      const text = $('#payloadInput').value;
-      // Re-render from last decoded if available
-      // Simplest: rebuild from current input's decoded view
-      // We stash last result globally
-      if (window._lastDemodResult) renderClassroomCard(window._lastDemodResult.payloadStr, window._lastDemodResult.parsed.ok);
+      $$('#langTabs .lang-tab').forEach(x => {
+        x.classList.toggle('active', x === t);
+        x.setAttribute('aria-pressed', String(x === t));
+      });
+      if (lastDemodResult) renderClassroomCard(lastDemodResult.payloadStr, lastDemodResult.parsed.ok);
     }));
-    // Footer self-test
-    $('#footerSelfTest').addEventListener('click', e => { e.preventDefault(); selfTest(); });
-
-    // Intercept renderReceiver to stash last result for lang switching
-    const _origRender = renderReceiver;
-    renderReceiver = function (result, estSnr, injectedSnr) {
-      window._lastDemodResult = result;
-      return _origRender(result, estSnr, injectedSnr);
-    };
   }
 
-  // ── Boot ──────────────────────────────────────────────────
+  if (typeof window !== 'undefined') {
+    window.AirCastApp = { init, getProfile, setProfile, applyPayload, rebuildPacket, runLoopback,
+      runBerSweep, selfTest, privacyCheck, renderClassroomCard, escHtml, transmit, stopTransmit, toggleListen, stopListening,
+      exportWAV, exportAudit, onKeydown, runShortcut, flushPendingPayload,
+      setCurrentLang(lang) { currentLang = lang; }, getState() {
+        flushPendingPayload();
+        return { profileId, currentLang, frameLength: currentFrame ? currentFrame.length : 0,
+          sampleRate: currentSampleRate, listening: isListening, microphonePending: micPending, hasResult: !!(lastDemodResult && lastDemodResult.parsed.ok) };
+      } };
+  }
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
-
 })();

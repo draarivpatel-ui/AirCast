@@ -4,256 +4,268 @@
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AirCast - Local Acoustic Packets and Illustrative AQI Studio</title>
-<meta name="description" content="Browser-local MFSK acoustic modem with corrected Hamming error recovery, measured channel simulations, and synthetic air-quality examples. No live monitoring or clinical forecast." />
+<title>AirCast | Local 4-FSK Modem and Synthetic AQI Studio</title>
+<meta name="description" content="Browser-local 4-FSK acoustic modem with real PCM synthesis, SECDED(8,4) correction, CRC-32 integrity, measured channel sweeps and synthetic air-quality examples. Software loopback only." />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
 
-<!-- Header -->
 <header class="app-header">
   <div class="brand">
-    <div class="brand-mark">AC</div>
-    <div>
-      <h1>Air<span>Cast</span> <span style="font-weight:400;color:var(--text-muted);font-size:11px;letter-spacing:0.06em;margin-left:6px;">EPA AQI Telemetry + Acoustic Broadcast Studio</span></h1>
-      <p>PM2.5/PM10 &amp; Ozone Dispersion &bull; EPA AQI Exposure Calculator &bull; 48h Respiratory Forecast &bull; Web Audio MFSK Modem</p>
+    <div class="brand-mark" aria-hidden="true">AC</div>
+    <div class="brand-text">
+      <h1>Air<span>Cast</span></h1>
     </div>
   </div>
-  <div class="profile-switcher" id="profileSwitcher">
-    <button class="pill active" data-profile="audible">Audible Chime &nbsp;<span style="opacity:.7">1.8-4.2 kHz &middot; 10 m room</span></button>
-    <button class="pill mag" data-profile="ultrasonic">Ultrasonic Whisper &nbsp;<span style="opacity:.85">16.5-19.5 kHz &middot; imperceptible</span></button>
-    <button class="pill amb" data-profile="stress">Noisy Multipath Stress-Test &nbsp;<span style="opacity:.85">AWGN + Reverb Loopback</span></button>
+  <div class="header-status" id="verificationStrip">
+    <span class="status-item" id="statusEngine">Engine: loading</span>
+    <span class="status-item" id="statusSelfTest">Self-test: not run</span>
+    <span class="status-item" id="statusScope">Scope: software loopback</span>
+    <span class="status-item" id="statusPrivacy">Privacy check: not run</span>
   </div>
 </header>
 
-<!-- Hyperlocal Air Quality, EPA AQI Exposure Calculator & 48h Respiratory Risk Forecast Strip -->
-<section class="panel" id="aqi-telemetry-strip" style="margin:12px 16px 0 16px;">
-  <div class="panel-head" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-    <h2><span class="dot dot-emerald"></span> Synthetic Air-Quality Scenarios and Illustrative 48-Hour Curves</h2>
-    <div style="display:flex;align-items:center;gap:8px;">
-      <select id="aqiStationSelect" style="background:var(--bg-input);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font:12px var(--mono);"></select>
-      <button class="btn btn-primary btn-sm" id="btnBroadcastAqi">Broadcast 48h AQI Packet via Acoustic Modem</button>
+<div class="scope-note" role="note">
+  <strong>Scope.</strong> Channel results come from seeded Gaussian noise and a digital echo. There is no microphone decoding, no measured room response and no claimed communication range. Air-quality values are synthetic fixtures, not a live feed, and no health prediction or advice is provided.
+</div>
+
+<section class="panel studio-wide" id="aqi-telemetry-strip">
+  <div class="panel-head">
+    <h2><span class="dot dot-emerald"></span> Synthetic Air-Quality Fixtures and Illustrative Curves</h2>
+    <div class="head-actions">
+      <label class="inline-label" for="aqiStationSelect">Fixture</label>
+      <select id="aqiStationSelect" class="select-input"></select>
+      <button class="btn btn-primary btn-sm" id="btnBroadcastAqi">Load fixture packet</button>
     </div>
   </div>
-  <div class="panel-body" style="display:grid;grid-template-columns:1.1fr 1.1fr 1.3fr;gap:14px;align-items:start;">
-    <div>
-      <div class="field-label">Synthetic Pollutant Examples, Not Live Measurements</div>
-      <div class="kv-grid">
-        <dt>Composite AQI</dt><dd id="aqiCompositeVal"> - </dd>
-        <dt>PM2.5 Dispersion</dt><dd id="aqiPm25Val"> - </dd>
-        <dt>PM10 Dispersion</dt><dd id="aqiPm10Val"> - </dd>
-        <dt>Ozone (8h O3)</dt><dd id="aqiO3Val"> - </dd>
-        <dt>Allergen Index</dt><dd id="aqiAllergenVal"> - </dd>
-        <dt>48h Peak Risk</dt><dd id="aqiPeak48Val"> - </dd>
-      </div>
-      <div id="aqiGuidanceText" style="margin-top:8px;font-size:12px;color:var(--text-muted);"></div>
+  <div class="panel-body aqi-grid">
+    <div class="aqi-col">
+      <div class="field-label">Synthetic pollutant values <span class="hint">not live measurements</span></div>
+      <dl class="kv-grid">
+        <dt>Composite AQI</dt><dd id="aqiCompositeVal">n/a</dd>
+        <dt>Dominant sub-index</dt><dd id="aqiDriverVal">n/a</dd>
+        <dt>PM2.5</dt><dd id="aqiPm25Val">n/a</dd>
+        <dt>PM10</dt><dd id="aqiPm10Val">n/a</dd>
+        <dt>O3 (8 h)</dt><dd id="aqiO3Val">n/a</dd>
+        <dt>NO2 (1 h)</dt><dd id="aqiNo2Val">n/a</dd>
+        <dt>Allergen index</dt><dd id="aqiAllergenVal">n/a</dd>
+        <dt>Curve peak</dt><dd id="aqiPeakCurveVal">n/a</dd>
+      </dl>
+      <div id="aqiGuidanceText" class="note-text"></div>
     </div>
 
-    <div>
-      <div class="field-label">Interactive EPA AQI Exposure Calculator</div>
-      <div style="background:var(--bg-input);border:1px solid var(--border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
-        <label style="display:flex;justify-content:space-between;align-items:center;">
-          <span>Outdoor Duration: <b id="expHoursLabel">2.0h</b></span>
-          <input type="range" id="expHours" min="0.5" max="12" step="0.5" value="2" style="width:130px;" />
+    <div class="aqi-col">
+      <div class="field-label">Illustrative exposure arithmetic <span class="hint">not a dose assessment</span></div>
+      <div class="control-stack">
+        <label class="stack-row" for="expHours">
+          <span>Outdoor duration <b id="expHoursLabel">2.0 h</b></span>
+          <input type="range" id="expHours" min="0.5" max="12" step="0.5" value="2" />
         </label>
-        <label style="display:flex;justify-content:space-between;align-items:center;">
-          <span>Activity Ventilation</span>
-          <select id="expActivity" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font:11px var(--mono);">
+        <label class="stack-row" for="expActivity">
+          <span>Ventilation placeholder</span>
+          <select id="expActivity" class="select-input">
             <option value="0.6">Resting (0.6 m3/h)</option>
-            <option value="1.8" selected>Moderate Walk (1.8 m3/h)</option>
-            <option value="3.6">Athletic Exertion (3.6 m3/h)</option>
+            <option value="1.8" selected>Moderate walk (1.8 m3/h)</option>
+            <option value="3.6">Athletic exertion (3.6 m3/h)</option>
           </select>
         </label>
-        <label style="display:flex;justify-content:space-between;align-items:center;">
-          <span>Mitigation / Filtration</span>
-          <select id="expMask" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font:11px var(--mono);">
-            <option value="1.0" selected>Unfiltered Outdoor (100%)</option>
-            <option value="0.45">Surgical / Cloth (45%)</option>
-            <option value="0.10">NIOSH N95 / Indoors HEPA (10%)</option>
+        <label class="stack-row" for="expMask">
+          <span>Penetration fraction</span>
+          <select id="expMask" class="select-input">
+            <option value="1" selected>Unfiltered (1.00)</option>
+            <option value="0.45">Cloth filter placeholder (0.45)</option>
+            <option value="0.1">HEPA placeholder (0.10)</option>
           </select>
         </label>
-        <div style="border-top:1px solid var(--border);padding-top:6px;display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;">
-          <span>Inhaled Dose:</span>
-          <b id="expDoseVal" style="color:var(--cyan);"> - </b>
-        </div>
+        <div class="dose-line"><span>Inhaled mass estimate</span><b id="expDoseVal">n/a</b></div>
       </div>
+      <div class="note-text">Dose equals concentration times duration times ventilation times penetration. Ventilation and penetration values are illustrative placeholders with no clinical calibration.</div>
     </div>
 
-    <div>
-      <div class="field-label">48-Hour Respiratory Risk &amp; AQI Trajectory</div>
-      <div class="canvas-wrap" style="height:130px;">
-        <span class="canvas-label">48h Hourly AQI Forecast</span>
-        <canvas id="aqiForecastCanvas" height="130"></canvas>
+    <div class="aqi-col">
+      <div class="field-label">Illustrative AQI curve <span class="hint">2 h per sample, 96 h total</span></div>
+      <div class="canvas-wrap chart-130">
+        <span class="canvas-label">Synthetic AQI curve</span>
+        <canvas id="aqiForecastCanvas" role="img" aria-label="Synthetic illustrative AQI curve"></canvas>
       </div>
+      <div class="note-text">EPA AQI sub-indices use published piecewise linear breakpoints. The curve itself is invented and is not a forecast.</div>
     </div>
   </div>
 </section>
 
-<!-- Preset bar -->
 <div class="preset-bar">
-  <label>Preset payloads</label>
-  <button class="chip active" data-preset="quiz">STEM Physics Quiz - EN/ES/HI + LaTeX</button>
-  <button class="chip" data-preset="beacon">Emergency Mesh Beacon - GPS + Triage</button>
-  <button class="chip" data-preset="token">Local Identity Demo - Not an Issued Credential</button>
-  <button class="chip" id="btnSignedIdentity">Generate Anonymous Signed Identity</button>
-  <span style="margin-left:auto;font:11px var(--mono);color:var(--text-dim);" id="profileHint">Profile: Audible Classroom Chime</span>
+  <span class="preset-bar-label">Acoustic profiles</span>
+  <div class="profile-switcher" id="profileSwitcher">
+    <button class="pill active" data-profile="audible" aria-pressed="true">Audible <span class="pill-sub">1.85 to 4.00 kHz</span></button>
+    <button class="pill mag" data-profile="ultrasonic" aria-pressed="false">Near-ultrasonic <span class="pill-sub">16.5 to 19.2 kHz</span></button>
+    <button class="pill amb" data-profile="stress" aria-pressed="false">Multipath stress <span class="pill-sub">noise plus echo</span></button>
+  </div>
+  <span class="preset-bar-label preset-label-spaced">Preset payloads</span>
+  <button class="chip active" data-preset="quiz" aria-pressed="true">Physics quiz (en, es, hi)</button>
+  <button class="chip" data-preset="beacon" aria-pressed="false">Synthetic mesh beacon</button>
+  <button class="chip" data-preset="token" aria-pressed="false">Unsigned example object</button>
+  <button class="chip" id="btnSignedIdentity">Generate anonymous signed key</button>
+  <button class="chip" id="btnPrivacyDemo" title="Runs a local AES-GCM round trip and replay rejection check">Run privacy boundary check</button>
+  <span class="profile-hint" id="profileHint">Profile: Audible Classroom Chime</span>
 </div>
 
-<!-- 3-column studio -->
 <main class="studio">
 
-  <!-- LEFT: Framing & Modulator -->
   <section class="panel" id="panel-left">
     <div class="panel-head">
-      <h2><span class="dot dot-cyan"></span> 1 - Packet Framing, ECC &amp; Modulator</h2>
+      <h2><span class="dot dot-cyan"></span> 1. Framing, error correction, modulator</h2>
       <span class="badge badge-idle" id="frameBadge">Idle</span>
     </div>
     <div class="panel-body">
 
       <div>
-        <div class="field-label">Payload composer <span class="hint" id="payloadBytesHint">0 bytes</span></div>
-        <textarea class="payload-input" id="payloadInput" placeholder="Type or paste text / JSON..."></textarea>
+        <label class="field-label" for="payloadInput">Payload composer <span class="hint" id="payloadBytesHint">0 bytes</span></label>
+        <textarea class="payload-input" id="payloadInput" spellcheck="false" placeholder="Type or paste text or JSON..."></textarea>
       </div>
 
       <div>
-        <div class="field-label">Framing inspector</div>
+        <div class="field-label">Frame v3 layout <span class="hint">CRC-32 over repaired codewords</span></div>
         <div class="frame-diagram" id="frameDiagram">
-          <div class="frame-seg pre"><b>AA 55</b><span>Preamble Chirp</span></div><div class="frame-arrow">-&gt;</div>
-          <div class="frame-seg"><b id="segLen">00 00</b><span>Length 2 B</span></div><div class="frame-arrow">-&gt;</div>
-          <div class="frame-seg" style="flex:2"><b id="segPayload"> - </b><span>UTF-8 Payload</span></div><div class="frame-arrow">-&gt;</div>
-          <div class="frame-seg"><b>H(7,4)</b><span>FEC Parity</span></div><div class="frame-arrow">-&gt;</div>
-          <div class="frame-seg crc"><b id="segCrc"> - </b><span>CRC-16-CCITT</span></div>
+          <div class="frame-seg pre"><b>AA 58</b><span>Marker</span></div><div class="frame-arrow" aria-hidden="true">&rsaquo;</div>
+          <div class="frame-seg"><b id="segLen">00 00</b><span>Length 2 B</span></div><div class="frame-arrow" aria-hidden="true">&rsaquo;</div>
+          <div class="frame-seg seg-wide"><b id="segPayload">n/a</b><span>Payload, SECDED(8,4) in air</span></div><div class="frame-arrow" aria-hidden="true">&rsaquo;</div>
+          <div class="frame-seg crc"><b id="segCrc">n/a</b><span>CRC-32 4 B</span></div>
         </div>
+        <div class="note-text">On air the payload is expanded to two SECDED(8,4) codewords per byte, stored one per byte. The CRC-32 covers the length field plus the encoded bytes as repaired by the decoder, so corrected single-bit errors do not break integrity while every codeword bit stays protected.</div>
       </div>
 
-      <div class="kv-grid" id="kvGrid">
-        <dt>Frame size</dt><dd id="kvFrameSize"> - </dd>
-        <dt>Encoded payload</dt><dd id="kvEncSize"> - </dd>
-        <dt>Duration</dt><dd id="kvDuration"> - </dd>
-        <dt>Bitrate</dt><dd id="kvBitrate"> - </dd>
-        <dt>Carriers</dt><dd id="kvCarriers"> - </dd>
-        <dt>Symbol time</dt><dd id="kvBaud"> - </dd>
-      </div>
+      <dl class="kv-grid" id="kvGrid">
+        <dt>Frame size</dt><dd id="kvFrameSize">n/a</dd>
+        <dt>Encoded payload</dt><dd id="kvEncSize">n/a</dd>
+        <dt>Preamble</dt><dd id="kvPreamble">n/a</dd>
+        <dt>Data airtime</dt><dd id="kvDataTime">n/a</dd>
+        <dt>Total duration</dt><dd id="kvDuration">n/a</dd>
+        <dt>Gross frame rate</dt><dd id="kvBitrate">n/a</dd>
+        <dt>Net payload rate</dt><dd id="kvNetRate">n/a</dd>
+        <dt>4-FSK carriers</dt><dd id="kvCarriers">n/a</dd>
+        <dt>Symbol time</dt><dd id="kvBaud">n/a</dd>
+        <dt>Sample rate</dt><dd id="kvSampleRate">n/a</dd>
+      </dl>
+
+      <details class="inspector" open>
+        <summary>Hex dump <span class="hint" id="hexDumpCount">full frame bytes</span></summary>
+        <div class="mono-box" id="hexDump">n/a</div>
+      </details>
+
+      <details class="inspector">
+        <summary>Bit stream <span class="hint">MSB first, truncated to 1200 characters</span></summary>
+        <div class="mono-box small" id="bitStream">n/a</div>
+      </details>
+
+      <details class="inspector">
+        <summary>Symbol table <span class="hint">2 bits per symbol, first 80 shown</span></summary>
+        <div class="mono-box small" id="symbolTable">n/a</div>
+      </details>
 
       <div>
-        <div class="field-label">Hex dump <span class="hint">full frame bytes</span></div>
-        <div class="mono-box" id="hexDump"> - </div>
-      </div>
-
-      <div>
-        <div class="field-label">Bit-stream <span class="hint">MSB-first</span></div>
-        <div class="mono-box small" id="bitStream"> - </div>
-      </div>
-
-      <div>
-        <div class="field-label">Symbol table <span class="hint">4-FSK &middot; 2 bits / symbol</span></div>
-        <div class="mono-box small" id="symbolTable"> - </div>
+        <div class="field-label">Frame integrity diagnostics</div>
+        <div class="diag-grid" id="frameDiagnostics"></div>
       </div>
 
     </div>
   </section>
 
-  <!-- CENTER: Synthesizer & Visualizers -->
   <section class="panel" id="panel-center">
     <div class="panel-head">
-      <h2><span class="dot dot-amber"></span> 2 - Web Audio Synthesizer &amp; Spectrogram</h2>
+      <h2><span class="dot dot-amber"></span> 2. Synthesis, channel, visualizers</h2>
       <span class="badge badge-idle" id="txBadge">Ready</span>
     </div>
     <div class="panel-body">
 
       <div class="btn-row">
-        <button class="btn btn-primary" id="btnTransmit">Transmit over Speakers</button>
-        <button class="btn btn-ghost" id="btnStopTx" disabled>Stop</button>
-        <button class="btn btn-ghost" id="btnWav">Export WAV</button>
+        <button class="btn btn-primary" id="btnTransmit" aria-keyshortcuts="t">Transmit over speakers</button>
+        <button class="btn btn-ghost" id="btnStopTx" disabled aria-keyshortcuts="s">Stop</button>
+        <button class="btn btn-ghost" id="btnWav" aria-keyshortcuts="w">Export WAV</button>
+        <button class="btn btn-ghost" id="btnAudit" aria-keyshortcuts="a">Export audit JSON</button>
       </div>
-
       <div class="btn-row">
-        <button class="btn btn-magenta" id="btnListen">Listen via Microphone</button>
-        <button class="btn btn-amber" id="btnLoopback">Acoustic Loopback Simulation</button>
+        <button class="btn btn-magenta" id="btnListen" aria-keyshortcuts="m">Listen via microphone</button>
+        <button class="btn btn-amber" id="btnLoopback" aria-keyshortcuts="l">Acoustic loopback simulation</button>
       </div>
+      <div class="note-text">Speaker output and the spectral monitor need a secure context and device permission. Loopback, WAV export, the audit export and the sweep need neither.</div>
+      <div class="note-text">Single-key shortcuts: t transmit, s stop, l loopback, w WAV, a audit, b sweep, m microphone. They pause while a text field or select has focus, and the Keys checkbox below turns them off.</div>
 
-      <!-- Channel controls (visible for stress-test) -->
-      <div id="channelControls" style="display:none;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;padding:10px 12px;gap:10px;flex-direction:column;">
+      <div id="channelControls" class="channel-controls" hidden>
+        <div class="field-label">Channel parameters <span class="hint">applied on loopback</span></div>
+        <label class="stack-row" for="channelEnabled"><span><input type="checkbox" id="channelEnabled" /> Apply noise and echo to loopback</span></label>
         <div class="ctrl-row">
-          <label>SNR
-            <input type="range" id="snrSlider" min="-5" max="25" step="1" value="12" style="width:140px">
-            <span class="ctrl-val" id="snrVal">12 dB</span>
-          </label>
-          <label style="margin-left:12px">Echo delay
-            <input type="range" id="echoDelay" min="0" max="80" step="5" value="18" style="width:110px">
-            <span class="ctrl-val" id="echoDelayVal">18 ms</span>
-          </label>
-          <label>Echo atten
-            <input type="range" id="echoAtten" min="0" max="0.6" step="0.05" value="0.25" style="width:100px">
-            <span class="ctrl-val" id="echoAttenVal">0.25</span>
-          </label>
+          <label for="snrSlider">Input SNR <input type="range" id="snrSlider" min="-5" max="25" step="1" value="12" /><span class="ctrl-val" id="snrVal">12 dB</span></label>
+          <label for="echoDelay">Echo delay <input type="range" id="echoDelay" min="0" max="80" step="5" value="18" /><span class="ctrl-val" id="echoDelayVal">18 ms</span></label>
+          <label for="echoAtten">Echo gain <input type="range" id="echoAtten" min="0" max="0.6" step="0.05" value="0.25" /><span class="ctrl-val" id="echoAttenVal">0.25</span></label>
         </div>
+        <div class="note-text">Input SNR is defined against the mean square of the entire waveform, preamble included. Echo is a single delayed copy added after the noise.</div>
       </div>
 
-      <!-- Oscilloscope -->
-      <div class="canvas-wrap" style="height:150px;">
-        <span class="canvas-label">Time-domain oscilloscope</span>
-        <canvas id="scopeCanvas" height="150"></canvas>
+      <div class="canvas-wrap chart-150">
+        <span class="canvas-label">Time-domain envelope</span>
+        <canvas id="scopeCanvas" role="img" aria-label="Time-domain waveform"></canvas>
+      </div>
+      <div class="btn-row tight">
+        <button class="btn btn-ghost btn-sm" id="btnScopeFull">Full waveform</button>
+        <button class="btn btn-ghost btn-sm" id="btnScopeZoom">Zoom to 3 symbols</button>
       </div>
 
-      <!-- Waterfall -->
-      <div class="canvas-wrap" style="height:200px;">
-        <span class="canvas-label">FFT waterfall spectrogram</span>
-        <canvas id="waterfallCanvas" height="200"></canvas>
+      <div class="canvas-wrap chart-200">
+        <span class="canvas-label">Hann-windowed spectral waterfall</span>
+        <canvas id="waterfallCanvas" role="img" aria-label="Spectral waterfall"></canvas>
       </div>
 
-      <!-- BER chart -->
-      <div style="display:flex;align-items:center;justify-content:space-between;">
-        <div class="field-label" style="margin:0;">BER sweep - Uncoded vs Hamming(7,4) frame recovery</div>
-        <button class="btn btn-ghost btn-sm" id="btnBerSweep">Run 50-trial SNR Sweep</button>
+      <div class="sweep-head">
+        <div class="field-label">Measured frame success rate <span class="hint">counts, not a formula</span></div>
+        <button class="btn btn-ghost btn-sm" id="btnBerSweep" aria-keyshortcuts="b">Run measured SNR sweep</button>
       </div>
-      <div class="canvas-wrap" style="height:200px;">
-        <span class="canvas-label">Frame success rate vs SNR</span>
-        <canvas id="berCanvas" height="200"></canvas>
+      <div class="canvas-wrap chart-200">
+        <span class="canvas-label">Frame success rate vs input SNR</span>
+        <canvas id="berCanvas" role="img" aria-label="Measured frame success rate chart"></canvas>
       </div>
-      <div id="berStatus" style="font:11px var(--mono);color:var(--text-muted);min-height:16px;"></div>
+      <div id="berStatus" class="status-line"></div>
 
     </div>
   </section>
 
-  <!-- RIGHT: Demodulator & Receiver -->
   <section class="panel" id="panel-right">
     <div class="panel-head">
-      <h2><span class="dot dot-emerald"></span> 3 - Demodulator &amp; Classroom Receiver</h2>
+      <h2><span class="dot dot-emerald"></span> 3. Demodulator and receiver</h2>
       <span class="badge badge-idle" id="rxBadge">Awaiting signal</span>
     </div>
     <div class="panel-body">
 
-      <div class="kv-grid">
-        <dt>Symbol lock</dt><dd id="kvLock"> - </dd>
-        <dt>SNR est.</dt><dd id="kvSnrEst"> - </dd>
-        <dt>CRC-16</dt><dd id="kvCrcCheck"> - </dd>
-        <dt>Corrections</dt><dd id="kvCorrections"> - </dd>
-      </div>
+      <dl class="kv-grid">
+        <dt>Frame marker</dt><dd id="kvLock">n/a</dd>
+        <dt>In-band contrast</dt><dd id="kvSnrEst">n/a</dd>
+        <dt>CRC-32</dt><dd id="kvCrcCheck">n/a</dd>
+        <dt>Single-bit corrections</dt><dd id="kvCorrections">n/a</dd>
+        <dt>Symbol decisions</dt><dd id="kvSymbolCount">n/a</dd>
+      </dl>
+      <div class="note-text" id="receiverNote">The detector assumes known symbol alignment. It is not a timing acquisition stage for a live recording.</div>
 
       <div>
-        <div class="field-label">Raw received bits <span class="hint">green = Hamming-corrected</span></div>
-        <div class="mono-box small" id="rxBits"> - </div>
-        <div id="rxBitViz" style="margin-top:6px;"></div>
+        <div class="field-label">Raw received bits <span class="hint">green marks corrected codeword bytes</span></div>
+        <div class="mono-box small" id="rxBits">n/a</div>
+        <div id="rxBitViz" class="bit-viz"></div>
       </div>
 
-      <div>
-        <div class="field-label">Hamming(7,4) correction log</div>
-        <div class="mono-box small" id="correctionLog" style="min-height:44px;">No errors - clean channel.</div>
-      </div>
+      <details class="inspector">
+        <summary>SECDED(8,4) correction log</summary>
+        <div class="mono-box small" id="correctionLog">No demodulation result yet.</div>
+      </details>
 
-      <!-- Classroom card -->
       <div class="recv-card" id="classroomCard">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <h3 id="cardTitle">Classroom Receiver</h3>
+        <div class="card-head">
+          <h3 id="cardTitle">Classroom receiver</h3>
           <span class="badge badge-idle" id="cardBadge">No packet</span>
         </div>
         <div class="lang-tabs" id="langTabs">
-          <button class="lang-tab active" data-lang="en">EN</button>
-          <button class="lang-tab" data-lang="es">ES</button>
-          <button class="lang-tab" data-lang="hi">HI</button>
+          <button class="lang-tab active" data-lang="en" aria-pressed="true">EN</button>
+          <button class="lang-tab" data-lang="es" aria-pressed="false">ES</button>
+          <button class="lang-tab" data-lang="hi" aria-pressed="false">HI</button>
         </div>
-        <div id="cardBody"><p>Transmit or run loopback to decode a classroom packet. Preset quiz payloads include interactive questions rendered here.</p></div>
+        <div id="cardBody"><p>Transmit or run loopback to decode a packet. Preset quiz payloads render interactive choices here.</p></div>
         <div id="cardQuiz"></div>
       </div>
 
@@ -263,19 +275,20 @@
 </main>
 
 <footer class="app-footer">
-  <span>AirCast &bull; EPA AQI Telemetry &amp; 48h Forecast &bull; Web Audio DSP &bull; 44.1/48 kHz PCM &bull; Raised-cosine MFSK &bull; Goertzel demod &bull; CRC-16-CCITT</span>
-  <span style="display:flex;gap:10px;align-items:center;">
-    <a href="#" id="footerSelfTest">Run self-test</a>
-    <span id="footerStatus" style="color:var(--text-muted)"></span>
+  <span>AirCast v3 | CRC-32-ISO-HDLC | SECDED(8,4) | 4-FSK, 2 bits per symbol | Goertzel detection | MIT licensed</span>
+  <span class="footer-actions">
+    <label class="inline-label" for="shortcutsEnabled"><input type="checkbox" id="shortcutsEnabled" checked /> Keys</label>
+    <button class="link-button" id="footerSelfTest">Run self-test</button>
+    <span id="footerStatus"></span>
   </span>
 </footer>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="js/modem-dsp.js"></script>
 <script src="js/private-packets.js"></script>
 <script src="js/spectrogram.js"></script>
-<script src="js/app.js"></script>
 <script src="js/aqi-telemetry.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>
