@@ -984,7 +984,7 @@
   if (typeof window !== 'undefined') {
     window.AirCastApp = { init, getProfile, setProfile, applyPayload, rebuildPacket, runLoopback,
       runBerSweep, selfTest, privacyCheck, renderClassroomCard, escHtml, transmit, stopTransmit, toggleListen, stopListening,
-      exportWAV, exportAudit, onKeydown, runShortcut, flushPendingPayload,
+      exportWAV, exportAudit, onKeydown, runShortcut, flushPendingPayload, presets: PRESETS,
       setCurrentLang(lang) { currentLang = lang; }, getState() {
         flushPendingPayload();
         return { profileId, currentLang, frameLength: currentFrame ? currentFrame.length : 0,

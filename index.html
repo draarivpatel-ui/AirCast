@@ -5,7 +5,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AirCast | Local 4-FSK Modem and Synthetic AQI Studio</title>
-<meta name="description" content="Browser-local 4-FSK acoustic modem with real PCM synthesis, SECDED(8,4) correction, CRC-32 integrity, measured channel sweeps and synthetic air-quality examples. Software loopback only." />
+<meta name="description" content="Browser-local 4-FSK acoustic modem with real PCM synthesis, SECDED(8,4) correction, CRC-32 integrity, a deterministic channel stress lab, signed telemetry exports and synthetic air-quality examples. Software loopback only." />
+<meta name="aircast-build" content="channel-lab-2026-11" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -48,10 +49,12 @@
         <dt>PM10</dt><dd id="aqiPm10Val">n/a</dd>
         <dt>O3 (8 h)</dt><dd id="aqiO3Val">n/a</dd>
         <dt>NO2 (1 h)</dt><dd id="aqiNo2Val">n/a</dd>
+        <dt>CO (8 h)</dt><dd id="aqiCoVal">n/a</dd>
         <dt>Allergen index</dt><dd id="aqiAllergenVal">n/a</dd>
         <dt>Curve peak</dt><dd id="aqiPeakCurveVal">n/a</dd>
       </dl>
       <div id="aqiGuidanceText" class="note-text"></div>
+      <div id="aqiSensitiveText" class="note-text"></div>
     </div>
 
     <div class="aqi-col">
@@ -80,6 +83,27 @@
         <div class="dose-line"><span>Inhaled mass estimate</span><b id="expDoseVal">n/a</b></div>
       </div>
       <div class="note-text">Dose equals concentration times duration times ventilation times penetration. Ventilation and penetration values are illustrative placeholders with no clinical calibration.</div>
+
+      <div class="field-label" style="margin-top:12px;">EPA 2024 breakpoint check <span class="hint">verified breakpoints</span></div>
+      <div class="control-stack">
+        <label class="stack-row" for="aqiCalcPollutant">
+          <span>Pollutant</span>
+          <select id="aqiCalcPollutant" class="select-input">
+            <option value="PM2.5" selected>PM2.5, ug/m3 (24 h)</option>
+            <option value="PM10">PM10, ug/m3 (24 h)</option>
+            <option value="O3">O3, ppb (8 h)</option>
+            <option value="NO2">NO2, ppb (1 h)</option>
+            <option value="CO">CO, ppm (8 h)</option>
+          </select>
+        </label>
+        <label class="stack-row" for="aqiCalcConc">
+          <span>Concentration</span>
+          <input type="number" id="aqiCalcConc" class="num-input" min="0" max="10000" step="any" value="12.0" />
+        </label>
+        <div class="dose-line"><span>Sub-index</span><b id="aqiCalcAqi">n/a</b></div>
+        <div class="dose-line"><span>Category</span><b id="aqiCalcTier">n/a</b></div>
+        <div id="aqiCalcAdvice" class="note-text" style="margin-top:0;"></div>
+      </div>
     </div>
 
     <div class="aqi-col">
@@ -274,8 +298,103 @@
 
 </main>
 
+<section class="panel studio-wide" id="channel-lab-panel">
+  <div class="panel-head">
+    <h2><span class="dot dot-magenta"></span> 4. Channel stress laboratory</h2>
+    <span class="badge badge-idle" id="labBadge">Idle</span>
+  </div>
+  <div class="panel-body">
+    <div class="lab-grid">
+      <div class="lab-col">
+        <div class="field-label">Deterministic channel presets <span class="hint">offline, seeded</span></div>
+        <div class="lab-chips" id="labPresets"></div>
+        <div id="labPresetDetail" class="note-text"></div>
+        <div class="btn-row">
+          <button class="btn btn-primary btn-sm" id="btnLabRun">Run channel test</button>
+          <button class="btn btn-ghost btn-sm" id="btnLabPacket">Load lab packet</button>
+          <label class="inline-label" for="labUseComposer"><input type="checkbox" id="labUseComposer" /> use composer payload</label>
+        </div>
+        <dl class="kv-grid" id="labResult">
+          <dt>Result</dt><dd id="labOk">n/a</dd>
+          <dt>Reason</dt><dd id="labReason">n/a</dd>
+          <dt>BER</dt><dd id="labBer">n/a</dd>
+          <dt>Bit errors</dt><dd id="labBitErrors">n/a</dd>
+          <dt>Symbols</dt><dd id="labSymbols">n/a</dd>
+          <dt>Corrections</dt><dd id="labCorrections">n/a</dd>
+          <dt>Payload</dt><dd id="labPayloadMatch">n/a</dd>
+          <dt>Frame SHA-256</dt><dd id="labSha">n/a</dd>
+          <dt>Samples</dt><dd id="labSamples">n/a</dd>
+          <dt>Threshold</dt><dd id="labThreshold">run the sweep</dd>
+        </dl>
+      </div>
+      <div class="lab-col">
+        <div class="sweep-head">
+          <div class="field-label">Packet decode and BER vs input SNR <span class="hint">measured counts, seeded</span></div>
+          <div class="head-actions">
+            <label class="inline-label" for="labTrials">trials
+              <select id="labTrials" class="select-input">
+                <option value="8">8</option>
+                <option value="12" selected>12</option>
+                <option value="20">20</option>
+              </select>
+            </label>
+            <button class="btn btn-ghost btn-sm" id="btnLabSweep">Run SNR sweep</button>
+          </div>
+        </div>
+        <div class="svg-wrap" id="labChart"></div>
+        <div id="labStatus" class="status-line"></div>
+        <div class="note-text">The grid runs -24 to +24 dB: it covers the requested 0 to 24 dB span plus the sub-zero region where this modem actually loses frames. The dashed marker is the lowest sampled SNR at or above 90 percent decode, a measured grid fact, not a fitted bound.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="panel studio-wide" id="export-panel">
+  <div class="panel-head">
+    <h2><span class="dot dot-cyan"></span> 5. Signed telemetry transcript</h2>
+    <span class="badge badge-idle" id="exportBadge">No export yet</span>
+  </div>
+  <div class="panel-body export-grid">
+    <div>
+      <div class="field-label">Channel-audit transcript <span class="hint">SHA-256 integrity signature</span></div>
+      <div class="btn-row">
+        <button class="btn btn-primary btn-sm" id="btnExportJson">Export JSON</button>
+        <button class="btn btn-ghost btn-sm" id="btnExportCsv">Export CSV</button>
+        <button class="btn btn-ghost btn-sm" id="btnExportMd">Export Markdown</button>
+        <button class="btn btn-ghost btn-sm" id="btnExportHash">Bookmark state in URL</button>
+      </div>
+      <div class="mono-box" id="exportPreview">Exports appear here. Each channel test adds a record; the SHA-256 signature covers the kind tag, metadata and every record row through canonical JSON.</div>
+      <div class="note-text">The signature is an integrity digest over canonical JSON, not a keyed authenticator. CSV cells are escaped against spreadsheet formula injection. Bookmark state travels inside the #aircast= hash and never leaves the page.</div>
+    </div>
+    <div>
+      <div class="field-label">Replay and tamper check <span class="hint">paste JSON, CSV or Markdown</span></div>
+      <textarea id="exportVerifyInput" class="payload-input verify-input" spellcheck="false" placeholder="Paste a signed AirCast export..."></textarea>
+      <div class="btn-row" style="align-items:center;">
+        <button class="btn btn-amber btn-sm" id="btnExportVerify">Verify signature</button>
+        <span class="badge badge-idle" id="exportVerifyBadge">Not checked</span>
+      </div>
+      <div id="exportStatus" class="status-line"></div>
+      <div id="exportReplay" class="mono-box small">Paste a signed export and run verification.</div>
+    </div>
+  </div>
+</section>
+
+<section class="panel studio-wide" id="selftest-panel">
+  <div class="panel-head">
+    <h2><span class="dot dot-emerald"></span> 6. Deterministic self-test runner</h2>
+    <div class="head-actions">
+      <span class="badge badge-idle" id="selftestBadge">Not run</span>
+      <button class="btn btn-primary btn-sm" id="btnSelfTests">Run self-tests</button>
+    </div>
+  </div>
+  <div class="panel-body">
+    <div id="selftestList" class="st-list"></div>
+    <div id="selftestSummary" class="status-line"></div>
+  </div>
+</section>
+
 <footer class="app-footer">
-  <span>AirCast v3 | CRC-32-ISO-HDLC | SECDED(8,4) | 4-FSK, 2 bits per symbol | Goertzel detection | MIT licensed</span>
+  <span>AirCast v4 | CRC-32-ISO-HDLC | SECDED(8,4) | 4-FSK, 2 bits per symbol | Goertzel detection | channel stress lab | MIT licensed</span>
   <span class="footer-actions">
     <label class="inline-label" for="shortcutsEnabled"><input type="checkbox" id="shortcutsEnabled" checked /> Keys</label>
     <button class="link-button" id="footerSelfTest">Run self-test</button>
@@ -290,5 +409,8 @@
 <script src="js/spectrogram.js"></script>
 <script src="js/aqi-telemetry.js"></script>
 <script src="js/app.js"></script>
+<script src="js/channel-lab.js"></script>
+<script src="js/telemetry-export.js"></script>
+<script src="js/selftest.js"></script>
 </body>
 </html>

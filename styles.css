@@ -258,6 +258,47 @@ input[type="range"] { accent-color: var(--cyan); height: 4px; cursor: pointer; }
 .sweep-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .sweep-head .field-label { margin: 0; }
 
+/* Channel stress laboratory and signed export */
+.lab-grid { display: grid; grid-template-columns: 1fr 1.35fr; gap: 18px; }
+.export-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 980px) { .lab-grid, .export-grid { grid-template-columns: 1fr; } }
+.lab-col { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.lab-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.num-input {
+  background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 5px 8px; font: 11.5px var(--mono); width: 100%;
+}
+.verify-input { min-height: 110px; }
+.svg-wrap {
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  overflow: hidden; min-height: 120px;
+}
+.svg-wrap:empty::after {
+  content: 'Run the SNR sweep to draw the measured decode and BER curves';
+  display: block; padding: 40px 12px; text-align: center;
+  font: 11px var(--mono); color: var(--text-dim);
+}
+.snr-svg { display: block; width: 100%; height: auto; }
+.snr-svg text { user-select: none; }
+.snr-svg circle { cursor: crosshair; }
+.snr-svg circle:hover { r: 5; }
+
+/* Self-test runner */
+.st-list { display: flex; flex-direction: column; gap: 4px; max-height: 340px; overflow: auto; }
+.st-row {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 10px; align-items: baseline; padding: 5px 9px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--bg-input); font: 10.5px var(--mono);
+}
+.st-row .st-mark { font-weight: 700; letter-spacing: 0.02em; color: var(--text-dim); }
+.st-row.st-ok { border-color: rgba(52, 211, 153, 0.3); }
+.st-row.st-ok .st-mark { color: var(--emerald); }
+.st-row.st-fail { border-color: rgba(248, 113, 113, 0.4); }
+.st-row.st-fail .st-mark { color: var(--red); }
+.st-detail { color: var(--text-dim); text-align: right; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .st-row { grid-template-columns: 40px 1fr; } .st-detail { grid-column: 2; text-align: left; } }
+
 /* Receiver */
 .recv-card { background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

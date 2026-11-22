@@ -1,12 +1,13 @@
 {
   "name": "aircast",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "scripts": {
     "test": "node --test tests/*.test.cjs",
     "check": "node tests/syntax-check.cjs",
     "verify": "npm run check && npm test",
-    "benchmark": "node tests/benchmark.cjs --check"
+    "benchmark": "node tests/benchmark.cjs --check",
+    "audit:browser": "node tests/browser-audit.cjs"
   },
   "devDependencies": {
     "jsdom": "24.1.3"

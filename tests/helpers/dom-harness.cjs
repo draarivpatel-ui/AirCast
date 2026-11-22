@@ -16,6 +16,9 @@ const SCRIPTS = [
   "js/spectrogram.js",
   "js/aqi-telemetry.js",
   "js/app.js",
+  "js/channel-lab.js",
+  "js/telemetry-export.js",
+  "js/selftest.js",
 ];
 
 function makeCtx(canvas, calls) {

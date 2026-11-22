@@ -11,6 +11,7 @@ npm ci --ignore-scripts
 npm run check
 npm test
 npm run benchmark
+npm run audit:browser
 python3 -m http.server 8000
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
@@ -39,6 +40,24 @@ The uncoded packet carries the same payload but takes less airtime. Comparisons 
 
 `npm run benchmark` calls this DSP module directly. It reports seeded frame-recovery counts, coded and uncoded PCM durations, an encrypted PCM round trip, replay rejection, signature verification and software runtime. The inputs are synthetic fixtures. Confidence intervals and physical acoustic performance are not part of this benchmark.
 
+## Deterministic channel stress laboratory
+
+`js/channel-lab.js` composes measured impairments around the existing modem. Six named presets cover a +30 dB studio reference, +12 dB room noise, +4 dB noise with a swept 1.4 to 4.2 kHz siren tone inside the data band, a 300 to 3400 Hz voice-band filter, an 18 ms 0.35-gain echo and a +100 ppm sample-clock mismatch. Every run encodes, modulates, impairs, demodulates and verifies a real frame, then reports the bit error count, corrected and uncorrectable codewords, symbol counts and the frame SHA-256 digest.
+
+The SNR sweep substitutes a noise grid into the selected impairment chain and plots measured packet-decode rate and raw bit error rate on an interactive SVG chart. The grid spans -24 dB to +24 dB because the audible profile loses frames below about -12 dB for the lab packet; the requested 0 to 24 dB span is a subset of what is drawn. The dashed threshold marker is the lowest sampled grid point at or above 90 percent decode, a measured grid fact rather than a fitted bound. Clock drift is asymmetric by design. A slow receiver stretches the waveform and decodes, while a fast receiver truncates the frame and fails its length check.
+
+A noiseless attenuated channel can still decode. Filtering alone reduces carrier energy but leaves the relative order of the four Goertzel bins intact, so the ultrasonic profile survives the voice band at heavy attenuation when no noise is added. Attenuation, not decode failure, is the measured claim for that preset.
+
+## Signed telemetry transcripts
+
+`js/telemetry-export.js` signs each channel run into a closed transcript. The signature is a FIPS 180-4 SHA-256 digest over canonical JSON with sorted keys; it detects tampering but is not a keyed authenticator. The same signed content serializes three ways, JSON, CSV and Markdown, and a paste of any of them verifies against the same digest. CSV cells are prefixed against spreadsheet formula injection, and the parsers re-validate the closed record schema before checking the signature.
+
+The bookmark button encodes the current profile, payload, station and channel preset into a `#aircast=` URL hash. The state is validated against closed keys and bounded lengths; corrupt or foreign hashes are ignored. The hash never leaves the address bar.
+
+## In-page self-test runner
+
+`js/selftest.js` renders a panel of deterministic checks that exercise the real engine paths, including byte-exact loopbacks on all three profiles, single and double-bit codeword behaviour, trailing-byte rejection, SNR monotonicity through the measured cliff, EPA 2024 breakpoint vectors including the 9.0 ug/m3 PM2.5 cutoff and the CO table, CSV injection escaping, transcript tamper detection, URL-hash round trips, CRC-32 ISO-HDLC and the FIPS 180-4 known-answer vectors. Every row reports measured evidence, not a stub.
+
 ## Local cryptographic boundary
 
 `js/private-packets.js` provides real WebCrypto AES-GCM packets with a closed schema and replay rejection. Sealing copies and validates the five permitted primitive fields into a fresh snapshot, so inherited serialization hooks cannot add fields. The schema permits only an enumerated intent, enumerated status, bounded numeric measurement and sequence. No direct personal fields or free-form text are accepted.
@@ -55,7 +74,7 @@ The packet inspector exposes bytes, frame duration, carrier mapping and CRC. WAV
 
 The quiz examples include language variants. Emergency-beacon examples contain synthetic status data, not real people or locations. Microphone capture is a local spectral-monitor feature, not evidence of reliable two-device reception.
 
-Air-quality panels use explicitly synthetic pollutant fixtures and illustrative curves. There is no live EPA feed, real-time respiratory prediction or clinical advice. Do not make health decisions from the demonstration.
+Air-quality panels use explicitly synthetic pollutant fixtures and illustrative curves. There is no live EPA feed, real-time respiratory prediction or clinical advice. Do not make health decisions from the demonstration. The composite now covers PM2.5, PM10, O3, NO2 and CO with a dominant-pollutant readout, EPA-band cautionary statements and a sensitive-group list for the elevated bands. A breakpoint calculator converts one typed concentration into its exact sub-index, band and statement.
 
 ## Signed Identity and Scope
 

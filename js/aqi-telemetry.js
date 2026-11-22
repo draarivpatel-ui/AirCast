@@ -12,7 +12,7 @@
   const STATIONS = Object.freeze([
     Object.freeze({
       id: 'C8', name: 'Synthetic Station A',
-      pm25: 18.4, pm10: 42.0, o3_ppb: 68, no2_ppb: 21,
+      pm25: 18.4, pm10: 42.0, o3_ppb: 68, no2_ppb: 21, co_ppm: 0.7,
       pollen_idx: 7.4, wind_mph: 8.5, wind_dir: 'SSE', humidity: 64,
       curve: Object.freeze([
         58, 62, 69, 76, 84, 92, 97, 89, 78, 66, 59, 55,
@@ -23,7 +23,7 @@
     }),
     Object.freeze({
       id: 'C35', name: 'Synthetic Station B',
-      pm25: 26.8, pm10: 61.5, o3_ppb: 79, no2_ppb: 34,
+      pm25: 26.8, pm10: 61.5, o3_ppb: 79, no2_ppb: 34, co_ppm: 1.3,
       pollen_idx: 6.2, wind_mph: 11.2, wind_dir: 'ESE', humidity: 71,
       curve: Object.freeze([
         74, 80, 88, 96, 109, 118, 124, 112, 95, 84, 76, 71,
@@ -34,7 +34,7 @@
     }),
     Object.freeze({
       id: 'C53', name: 'Synthetic Station C',
-      pm25: 13.2, pm10: 31.0, o3_ppb: 54, no2_ppb: 14,
+      pm25: 13.2, pm10: 31.0, o3_ppb: 54, no2_ppb: 14, co_ppm: 0.5,
       pollen_idx: 8.6, wind_mph: 6.8, wind_dir: 'S', humidity: 58,
       curve: Object.freeze([
         44, 48, 53, 61, 68, 74, 77, 70, 61, 52, 46, 42,
@@ -45,7 +45,7 @@
     }),
     Object.freeze({
       id: 'C403', name: 'Synthetic Station D',
-      pm25: 31.5, pm10: 78.2, o3_ppb: 74, no2_ppb: 38,
+      pm25: 31.5, pm10: 78.2, o3_ppb: 74, no2_ppb: 38, co_ppm: 1.9,
       pollen_idx: 5.9, wind_mph: 9.4, wind_dir: 'SE', humidity: 68,
       curve: Object.freeze([
         82, 88, 95, 104, 115, 126, 134, 121, 106, 92, 85, 79,
@@ -88,6 +88,18 @@
     Object.freeze([255, 354, 151, 200]),
     Object.freeze([355, 424, 201, 300]),
     Object.freeze([425, 604, 301, 500]),
+  ]);
+
+  // CO breakpoints, ppm (8-hour average) to AQI. Carbon monoxide is
+  // truncated to 0.1 ppm before interpolation under the EPA convention.
+  const CO_BREAKPOINTS = Object.freeze([
+    Object.freeze([0.0, 4.4, 0, 50]),
+    Object.freeze([4.5, 9.4, 51, 100]),
+    Object.freeze([9.5, 12.4, 101, 150]),
+    Object.freeze([12.5, 15.4, 151, 200]),
+    Object.freeze([15.5, 30.4, 201, 300]),
+    Object.freeze([30.5, 40.4, 301, 400]),
+    Object.freeze([40.5, 50.4, 401, 500]),
   ]);
 
   // NO2 breakpoints, ppb (1-hour average) to AQI.
@@ -137,6 +149,7 @@
   }
   function calcPm10Aqi(c) { return piecewiseAqi(c, PM10_BREAKPOINTS, 0); }
   function calcNo2Aqi(ppb) { return piecewiseAqi(ppb, NO2_BREAKPOINTS, 0); }
+  function calcCoAqi(ppm) { return piecewiseAqi(ppm, CO_BREAKPOINTS, 1); }
 
   function aqiTier(aqi) {
     if (!Number.isFinite(aqi)) return { label: 'Unavailable', color: '#94a3b8', guidance: 'AQI input is not a finite number.' };
@@ -146,6 +159,42 @@
     if (aqi <= 200) return { label: 'Unhealthy', color: '#f87171', guidance: 'Air quality index is in the fourth band.' };
     if (aqi <= 300) return { label: 'Very Unhealthy', color: '#c084fc', guidance: 'Air quality index is in the fifth band.' };
     return { label: 'Hazardous', color: '#f43f5e', guidance: 'Air quality index is in the highest band.' };
+  }
+
+  // EPA-style cautionary statements per AQI band, including who counts as a
+  // sensitive group. Displayed beside the synthetic fixtures; the data is
+  // invented, so this is a lookup demo, not health advice.
+  function cautionaryStatement(aqi) {
+    if (!Number.isFinite(aqi)) {
+      return 'No statement: the AQI input is not a finite number.';
+    }
+    if (aqi <= 50) return 'None. Air quality is satisfactory and air pollution poses little or no risk.';
+    if (aqi <= 100) {
+      return 'Unusually sensitive people should consider reducing prolonged or heavy exertion.';
+    }
+    if (aqi <= 150) {
+      return 'People with heart or lung disease, older adults, children and teenagers ' +
+        'should reduce prolonged or heavy exertion.';
+    }
+    if (aqi <= 200) {
+      return 'People with heart or lung disease, older adults, children and teenagers ' +
+        'should avoid prolonged or heavy exertion; everyone else should reduce it.';
+    }
+    if (aqi <= 300) {
+      return 'People with heart or lung disease, older adults, children and teenagers ' +
+        'should avoid all physical activity outdoors; everyone else should avoid prolonged or heavy exertion.';
+    }
+    return 'Everyone should avoid all physical activity outdoors.';
+  }
+
+  // Named sensitive groups for the Unhealthy-for-Sensitive-Groups band,
+  // kept separate from the statement so the UI can list them distinctly.
+  const SENSITIVE_GROUPS = Object.freeze([
+    'people with heart or lung disease', 'older adults', 'children and teenagers',
+  ]);
+  function sensitiveGroups(aqi) {
+    if (!Number.isFinite(aqi) || aqi <= 100) return [];
+    return SENSITIVE_GROUPS.slice();
   }
 
   // Composite AQI is the maximum of the individual pollutant sub-indices.
@@ -158,6 +207,7 @@
       'PM10': calcPm10Aqi(station.pm10),
       'O3': calcO3Aqi(station.o3_ppb),
       'NO2': calcNo2Aqi(station.no2_ppb),
+      'CO': calcCoAqi(station.co_ppm),
     };
     let value = -Infinity, driver = 'none';
     for (const [name, v] of Object.entries(sub)) {
@@ -259,9 +309,14 @@
     setEl('aqiPm10Val', st.pm10.toFixed(1) + ' ug/m3 (sub-index ' + comp.sub['PM10'] + ')');
     setEl('aqiO3Val', st.o3_ppb + ' ppb (sub-index ' + comp.sub['O3'] + ')');
     setEl('aqiNo2Val', st.no2_ppb + ' ppb (sub-index ' + comp.sub['NO2'] + ')');
+    setEl('aqiCoVal', st.co_ppm.toFixed(1) + ' ppm (sub-index ' + comp.sub['CO'] + ')');
     setEl('aqiAllergenVal', st.pollen_idx.toFixed(1) + ' / 12.0 (synthetic index)');
     setEl('aqiPeakCurveVal', peak + ' AQI at +' + peakHour + ' h (illustrative)');
     setEl('aqiGuidanceText', tier.guidance + ' Synthetic data, not health advice.');
+    const groups = sensitiveGroups(comp.value);
+    setEl('aqiSensitiveText', cautionaryStatement(comp.value) +
+      (groups.length ? ' Sensitive groups: ' + groups.join(', ') + '.' : '') +
+      ' Synthetic data, not health advice.');
     setEl('expHoursLabel', hours.toFixed(1) + ' h');
     setEl('expDoseVal', dose === null ? 'n/a' : dose.toFixed(1) + ' ug PM2.5 (illustrative)');
 
@@ -284,9 +339,43 @@
       pm10_ugm3: station.pm10,
       o3_ppb: station.o3_ppb,
       no2_ppb: station.no2_ppb,
+      co_ppm: station.co_ppm,
       curve_peak_aqi: Math.max(...station.curve),
       curve_hours: station.curve.length * CURVE_STEP_HOURS,
     };
+  }
+
+  // Verified breakpoint calculator: one concentration plus a pollutant name
+  // returns the exact EPA sub-index, band label and cautionary statement.
+  // Rejects non-finite input rather than inventing an index.
+  const CALC_POLLUTANTS = Object.freeze(['PM2.5', 'PM10', 'O3', 'NO2', 'CO']);
+  function calcSubIndex(pollutant, concentration) {
+    const calc = {
+      'PM2.5': calcPm25Aqi, 'PM10': calcPm10Aqi, 'O3': calcO3Aqi,
+      'NO2': calcNo2Aqi, 'CO': calcCoAqi,
+    }[pollutant];
+    if (!calc || !finiteInRange(concentration, 0, 10000)) {
+      return { pollutant, concentration, aqi: null, tier: aqiTier(NaN), cautionary: cautionaryStatement(NaN) };
+    }
+    const aqi = calc(concentration);
+    const tier = aqiTier(aqi);
+    return { pollutant, concentration, aqi, tier, cautionary: cautionaryStatement(aqi) };
+  }
+
+  function updateCalculator() {
+    const sel = document.getElementById('aqiCalcPollutant');
+    const input = document.getElementById('aqiCalcConc');
+    if (!sel || !input) return null;
+    const conc = parseFloat(input.value);
+    const res = calcSubIndex(sel.value, conc);
+    const setEl = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+    const unit = { 'PM2.5': 'ug/m3', 'PM10': 'ug/m3', 'O3': 'ppb', 'NO2': 'ppb', 'CO': 'ppm' }[res.pollutant];
+    setEl('aqiCalcAqi', res.aqi === null ? 'n/a' : res.aqi + ' AQI');
+    const aqiEl = document.getElementById('aqiCalcAqi');
+    if (aqiEl) aqiEl.style.color = res.tier.color;
+    setEl('aqiCalcTier', res.tier.label + ' (' + unit + ')');
+    setEl('aqiCalcAdvice', res.cautionary + ' Synthetic input, not health advice.');
+    return res;
   }
 
   let initialized = false;
@@ -310,6 +399,11 @@
       const el = document.getElementById(id);
       if (el) el.addEventListener('input', updateDashboard);
     });
+    ['aqiCalcPollutant', 'aqiCalcConc'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('input', updateCalculator);
+    });
+    updateCalculator();
     const btn = document.getElementById('btnBroadcastAqi');
     if (btn) {
       btn.addEventListener('click', () => {
@@ -325,10 +419,12 @@
 
   const api = {
     STATIONS, CURVE_STEP_HOURS, MAX_AQI,
-    PM25_BREAKPOINTS, O3_BREAKPOINTS, PM10_BREAKPOINTS, NO2_BREAKPOINTS,
+    PM25_BREAKPOINTS, O3_BREAKPOINTS, PM10_BREAKPOINTS, NO2_BREAKPOINTS, CO_BREAKPOINTS,
     finiteInRange, clamp, piecewiseAqi,
-    calcPm25Aqi, calcO3Aqi, calcPm10Aqi, calcNo2Aqi,
+    calcPm25Aqi, calcO3Aqi, calcPm10Aqi, calcNo2Aqi, calcCoAqi,
     aqiTier, compositeAqi, inhaledDose, buildTelemetryPacket,
+    cautionaryStatement, sensitiveGroups, SENSITIVE_GROUPS,
+    CALC_POLLUTANTS, calcSubIndex, updateCalculator,
     renderForecastChart, updateDashboard,
     setStation(id) { currentStation = STATIONS.find(s => s.id === id) || STATIONS[0]; return currentStation; },
     getStation() { return currentStation; },
