@@ -286,9 +286,23 @@ async function main() {
     await auditViewport(cdp, boot.wsUrl, 390, 844, origin);
     cdp.ws.close();
   } finally {
-    if (child) child.kill("SIGKILL");
+    if (child) {
+      child.kill("SIGKILL");
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 1000);
+        child.once("exit", () => { clearTimeout(timer); resolve(); });
+      });
+    }
     server.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    // Chrome can finish a final profile write after SIGKILL. Retry the cleanup
+    // briefly so a fast successful audit does not fail on its own teardown.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try { fs.rmSync(profile, { recursive: true, force: true }); break; }
+      catch (e) {
+        if (attempt === 9 || !["ENOTEMPTY", "EBUSY", "EPERM"].includes(e.code)) throw e;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
   }
   const failed = checks.filter(c => !c.ok);
   console.log("\n" + checks.length + " checks, " + (checks.length - failed.length) + " pass, " +

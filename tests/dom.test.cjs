@@ -693,3 +693,13 @@ test("the CSP meta blocks remote code, objects and form submission", () => {
   // frame-ancestors is deliberately absent: it is ignored in meta delivery
   // and only produces console noise; a static host cannot set the header.
 });
+
+test("keyboard users get a skip link straight to the main studio", () => {
+  const { document: d } = fresh();
+  const skip = d.querySelector('a.skip-link');
+  const main = d.querySelector('main');
+  assert.ok(skip, "skip link missing");
+  assert.equal(skip.getAttribute("href"), "#main");
+  assert.equal(main.id, "main");
+  assert.equal(main.getAttribute("tabindex"), "-1");
+});

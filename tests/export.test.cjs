@@ -128,7 +128,7 @@ test("verifier rejects record arrays containing a tampered-type row", () => {
 test("CSV escape makes every formula-trigger cell read as text", () => {
   // Safety is judged after a real CSV parse, as a spreadsheet would read it:
   // the unescaped cell text must begin with the text-marker apostrophe.
-  for (const s of ["=x", "+x", "-x", "@x", "\tx", "\rx"]) {
+  for (const s of ["=x", "+x", "-x", "@x", "\tx", "\rx", "  =x", "\n@x"]) {
     const parsed = exp.parseCsv(exp.csvEscape(s))[0][0];
     assert.equal(parsed[0], "'", "cell " + JSON.stringify(s) + " not prefixed");
   }
@@ -208,10 +208,10 @@ test("a formula-injected preset name cannot reach a CSV cell", () => {
   assert.ok(csv.includes("'=2+2"));
   // and parsing restores the raw text (minus the escaping), still signed.
   const back = exp.csvToTranscript(csv);
-  assert.equal(back.records[0].preset, "'=2+2");
-  // signature differs because the stored preset literally changed on write;
-  // verification therefore still fails loudly on the altered content.
-  assert.equal(exp.verifyTranscript(back).ok, false);
+  assert.equal(back.records[0].preset, "=2+2");
+  // The apostrophe is a serialization escape marker, not content, so the
+  // signed transcript still verifies after a round trip.
+  assert.equal(exp.verifyTranscript(back).ok, true);
 });
 
 // ------------------------------------------------------- Markdown

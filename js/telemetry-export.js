@@ -162,9 +162,14 @@
   // tab or CR is prefixed with a single quote before normal CSV quoting.
   function csvEscape(value) {
     let s = value === null ? '' : String(value);
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    // Formula triggers count after leading whitespace too, and a literal leading
+    // escape apostrophe is itself escaped so parsing can round-trip the exact text.
+    if (/^\s*[=+\-@\t\r]/.test(s) || /^'\s*[=+\-@\t\r]/.test(s)) s = "'" + s;
     if (/[",\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
     return s;
+  }
+  function csvUnescapeText(s) {
+    return s.replace(/^'(?=\s*[=+\-@\t\r])/, '');
   }
 
   function parseCsv(text) {
@@ -219,7 +224,7 @@
         if (raw === 'true') return { ok: true, value: true };
         if (raw === 'false') return { ok: true, value: false };
         return { ok: false };
-      case 'str': return raw.length <= MAX_STR ? { ok: true, value: raw } : { ok: false };
+      case 'str': return raw.length <= MAX_STR ? { ok: true, value: csvUnescapeText(raw) } : { ok: false };
       default: return { ok: false };
     }
   }
