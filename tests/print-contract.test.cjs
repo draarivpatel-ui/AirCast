@@ -38,9 +38,9 @@ test("print summary syncs from live state before printing", () => {
   assert.match(APP, /syncPrintReport, presets: PRESETS/);
 });
 
-test("small interactive affordances keep at least a 24px target contract", () => {
-  assert.match(CSS, /\.stack-row input\[type="range"\] \{ width: 100%; height: 24px;/);
-  assert.match(CSS, /\.lang-tab \{[^}]*min-height: 28px/);
-  assert.match(CSS, /\.footer-actions \{[^}]*min-height: 28px/);
+test("small interactive affordances keep the 44px target contract", () => {
+  assert.match(CSS, /\.stack-row input\[type="range"\] \{ width: 100%; height: 44px;/);
+  assert.match(CSS, /\.lang-tab \{[^}]*min-height: 44px/);
+  assert.match(CSS, /\.footer-actions \{[^}]*min-height: 44px/);
   assert.match(CSS, /\.footer-actions input\[type="checkbox"\] \{ width: 16px; height: 16px;/);
 });
