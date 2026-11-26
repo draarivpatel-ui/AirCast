@@ -150,7 +150,7 @@ select:focus, input:focus-visible, button:focus-visible, summary:focus-visible {
 .stack-row > span { display: flex; justify-content: space-between; gap: 8px; }
 .stack-row b { color: var(--text); font-family: var(--mono); }
 .stack-row .select-input { width: 100%; }
-.stack-row input[type="range"] { width: 100%; }
+.stack-row input[type="range"] { width: 100%; height: 24px; accent-color: var(--cyan); cursor: pointer; }
 .dose-line { border-top: 1px solid var(--border); padding-top: 8px; display: flex; justify-content: space-between; gap: 8px; font: 11px var(--mono); color: var(--text-muted); }
 .dose-line b { color: var(--cyan); text-align: right; }
 
@@ -307,7 +307,7 @@ input[type="range"] { accent-color: var(--cyan); height: 4px; cursor: pointer; }
 .recv-card h3 { margin: 0; font-size: 13px; font-weight: 650; }
 .recv-card p { margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
 .lang-tabs { display: flex; gap: 6px; }
-.lang-tab { appearance: none; border: 1px solid var(--border); background: transparent; color: var(--text-muted); font: 11px var(--mono); padding: 4px 10px; border-radius: 999px; cursor: pointer; }
+.lang-tab { appearance: none; border: 1px solid var(--border); background: transparent; color: var(--text-muted); font: 11px var(--mono); padding: 7px 12px; min-height: 28px; border-radius: 999px; cursor: pointer; }
 .lang-tab.active { background: var(--cyan-soft); color: var(--cyan); border-color: var(--cyan); }
 #cardBody, #cardQuiz { overflow-wrap: anywhere; }
 #cardQuiz { display: flex; flex-direction: column; gap: 6px; }
@@ -334,7 +334,10 @@ input[type="range"] { accent-color: var(--cyan); height: 4px; cursor: pointer; }
 
 /* Footer and toast */
 .app-footer { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; font: 10.5px var(--mono); color: var(--text-dim); }
-.footer-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.footer-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; min-height: 28px; }
+.footer-actions .link-button { display: inline-flex; align-items: center; min-height: 28px; padding: 0 2px; }
+.footer-actions input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--cyan); cursor: pointer; }
+.inline-label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; }
 .toast {
   position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(12px);
   background: var(--bg-elevated); border: 1px solid var(--border-strong);
@@ -347,6 +350,62 @@ input[type="range"] { accent-color: var(--cyan); height: 4px; cursor: pointer; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 ::-webkit-scrollbar-track { background: transparent; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.print-report { display: none; }
+
+/* Print: a compact one-page verification brief, not the interactive workbench. */
+@media print {
+  @page { size: letter; margin: 0.45in; }
+  html, body { background: #ffffff !important; color: #17212b !important; }
+  body > *:not(#printReport) { display: none !important; }
+  #printReport {
+    display: block !important;
+    margin: 0;
+    padding: 0;
+    color: #17212b;
+    background: #ffffff;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 9.5pt;
+    line-height: 1.35;
+  }
+  #printReport h1 {
+    margin: 0 0 12pt;
+    font-size: 21pt;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: #111b24;
+  }
+  #printReport h2 {
+    margin: 0 0 6pt;
+    font-size: 11pt;
+    line-height: 1.2;
+    color: #111b24;
+  }
+  #printReport p { margin: 0; color: #33424f; }
+  .print-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8pt; }
+  .print-card {
+    border: 0.8pt solid #aab5bf;
+    border-radius: 5pt;
+    padding: 8pt 9pt;
+    break-inside: avoid;
+    background: #ffffff;
+  }
+  .print-card dl {
+    display: grid;
+    grid-template-columns: minmax(68pt, 0.72fr) minmax(0, 1.4fr);
+    gap: 3pt 8pt;
+    margin: 0;
+  }
+  .print-card dt { color: #526270; font-weight: 400; }
+  .print-card dd { margin: 0; color: #17212b; font-weight: 650; overflow-wrap: anywhere; }
+  .print-foot {
+    margin-top: 8pt !important;
+    padding-top: 6pt;
+    border-top: 0.8pt solid #aab5bf;
+    color: #526270 !important;
+    font-size: 8pt;
+  }
+}
 
 [hidden] { display: none !important; }
 ::selection { background: rgba(56, 189, 248, 0.3); color: var(--text); }

@@ -64,6 +64,38 @@
     el.className = 'status-item' + (state ? ' status-' + state : '');
   }
 
+  function copyPrintText(sourceId, targetId, fallback) {
+    const source = document.getElementById(sourceId);
+    const text = source && source.textContent.trim() ? source.textContent.trim() : (fallback || 'n/a');
+    setText(targetId, text);
+  }
+
+  function syncPrintReport() {
+    copyPrintText('profileHint', 'printProfile', 'Audible Classroom Chime');
+    copyPrintText('payloadBytesHint', 'printFrame');
+    copyPrintText('kvDuration', 'printTiming');
+    const crc = document.getElementById('kvCrcCheck');
+    const corrections = document.getElementById('kvCorrections');
+    setText('printReceiver', (crc && crc.textContent.trim() ? crc.textContent.trim() : 'not decoded') +
+      ' | corrections ' + (corrections && corrections.textContent.trim() ? corrections.textContent.trim() : 'n/a'));
+    copyPrintText('statusSelfTest', 'printSelfTests', 'Self-test: not run');
+    copyPrintText('statusPrivacy', 'printPrivacy', 'Privacy check: not run');
+    copyPrintText('exportBadge', 'printSignature', 'No export yet');
+    const labOk = document.getElementById('labOk');
+    const labReason = document.getElementById('labReason');
+    setText('printChannel', (labOk && labOk.textContent.trim() ? labOk.textContent.trim() : 'not run') +
+      (labReason && labReason.textContent.trim() && labReason.textContent.trim() !== 'n/a'
+        ? ' | ' + labReason.textContent.trim() : ''));
+    copyPrintText('labThreshold', 'printThreshold', 'run the sweep');
+    const station = document.getElementById('aqiStationSelect');
+    const composite = document.getElementById('aqiCompositeVal');
+    const driver = document.getElementById('aqiDriverVal');
+    const stationName = station && station.selectedOptions && station.selectedOptions[0]
+      ? station.selectedOptions[0].textContent.trim() : 'synthetic fixture';
+    setText('printAqi', stationName + ' | ' + (composite && composite.textContent.trim() ? composite.textContent.trim() : 'n/a') +
+      ' | driver ' + (driver && driver.textContent.trim() ? driver.textContent.trim() : 'n/a'));
+  }
+
   // ---------------------------------------------------------------- init
   function init() {
     if (initialized) return true;
@@ -76,6 +108,9 @@
     setStatus('statusScope', 'Scope: software loopback', '');
     applyPayload(PRESETS.quiz, 'quiz');
     setProfile('audible');
+    syncPrintReport();
+    window.addEventListener('beforeprint', syncPrintReport);
+    setTimeout(syncPrintReport, 0);
     onResize();
     window.addEventListener('resize', onResize);
     const suspendMedia = () => { stopTransmit(); stopListening(); clearTimeout(payloadTimer); };
@@ -984,7 +1019,7 @@
   if (typeof window !== 'undefined') {
     window.AirCastApp = { init, getProfile, setProfile, applyPayload, rebuildPacket, runLoopback,
       runBerSweep, selfTest, privacyCheck, renderClassroomCard, escHtml, transmit, stopTransmit, toggleListen, stopListening,
-      exportWAV, exportAudit, onKeydown, runShortcut, flushPendingPayload, presets: PRESETS,
+      exportWAV, exportAudit, onKeydown, runShortcut, flushPendingPayload, syncPrintReport, presets: PRESETS,
       setCurrentLang(lang) { currentLang = lang; }, getState() {
         flushPendingPayload();
         return { profileId, currentLang, frameLength: currentFrame ? currentFrame.length : 0,

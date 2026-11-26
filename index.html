@@ -395,6 +395,42 @@
   </div>
 </section>
 
+<section class="print-report" id="printReport" aria-label="AirCast verification summary">
+  <h1>AirCast verification summary</h1>
+  <div class="print-grid">
+    <div class="print-card">
+      <h2>Scope</h2>
+      <p>Seeded software-loopback results only. No microphone decoding, measured room response, communication range, live air-quality feed, health prediction or advice is claimed.</p>
+    </div>
+    <div class="print-card">
+      <h2>Frame</h2>
+      <dl>
+        <dt>Profile</dt><dd id="printProfile">n/a</dd>
+        <dt>Payload</dt><dd id="printFrame">n/a</dd>
+        <dt>Duration</dt><dd id="printTiming">n/a</dd>
+        <dt>Receiver</dt><dd id="printReceiver">n/a</dd>
+      </dl>
+    </div>
+    <div class="print-card">
+      <h2>Verification</h2>
+      <dl>
+        <dt>Self-tests</dt><dd id="printSelfTests">not run</dd>
+        <dt>Privacy check</dt><dd id="printPrivacy">not run</dd>
+        <dt>Export state</dt><dd id="printSignature">no export yet</dd>
+      </dl>
+    </div>
+    <div class="print-card">
+      <h2>Measurements</h2>
+      <dl>
+        <dt>Channel test</dt><dd id="printChannel">n/a</dd>
+        <dt>SNR threshold</dt><dd id="printThreshold">run the sweep</dd>
+        <dt>AQI fixture</dt><dd id="printAqi">n/a</dd>
+      </dl>
+    </div>
+  </div>
+  <p class="print-foot">AirCast v4 | CRC-32-ISO-HDLC | SECDED(8,4) | 4-FSK | Goertzel detection | synthetic fixtures</p>
+</section>
+
 <footer class="app-footer">
   <span>AirCast v4 | CRC-32-ISO-HDLC | SECDED(8,4) | 4-FSK, 2 bits per symbol | Goertzel detection | channel stress lab | MIT licensed</span>
   <span class="footer-actions">
