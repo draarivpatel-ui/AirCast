@@ -361,3 +361,15 @@ test("logRun stamps sequence numbers and caps the log", () => {
   assert.ok(log.length >= 2);
   for (let i = 0; i < log.length; i++) assert.equal(log[i].seq, i);
 });
+
+test("CSV escape neutralizes invisible Unicode formula prefixes and keeps numeric negatives", () => {
+  for (const s of ["\u200b=x", "\u061c+2", "\u00a0@x", "\ufeff=cmd"]) {
+    const parsed = exp.parseCsv(exp.csvEscape(s))[0][0];
+    assert.equal(parsed[0], "'", "cell not prefixed");
+  }
+  assert.equal(exp.csvEscape(-12.5), "-12.5");
+  const t = exp.buildTranscript({ tool: "t" }, [rec(0, { snr_db: -12.5 })]);
+  const back = exp.csvToTranscript(exp.transcriptToCsv(t));
+  assert.equal(back.records[0].snr_db, -12.5);
+  assert.equal(exp.verifyTranscript(back).ok, true);
+});

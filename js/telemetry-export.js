@@ -162,14 +162,17 @@
   // tab or CR is prefixed with a single quote before normal CSV quoting.
   function csvEscape(value) {
     let s = value === null ? '' : String(value);
-    // Formula triggers count after leading whitespace too, and a literal leading
-    // escape apostrophe is itself escaped so parsing can round-trip the exact text.
-    if (/^\s*[=+\-@\t\r]/.test(s) || /^'\s*[=+\-@\t\r]/.test(s)) s = "'" + s;
+    // Formula triggers count after leading whitespace or invisible format characters
+    // too, and a literal leading escape apostrophe is itself escaped so parsing can
+    // round-trip the exact text.
+    const formula = /^[\t\r\n]/.test(s) || /^[\p{White_Space}\p{Cc}\p{Cf}\p{M}]*[=+\-@]/u.test(s)
+      || /^'[\p{White_Space}\p{Cc}\p{Cf}\p{M}]*[=+\-@]/u.test(s);
+    if (typeof value !== 'number' && formula) s = "'" + s;
     if (/[",\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
   function csvUnescapeText(s) {
-    return s.replace(/^'(?=\s*[=+\-@\t\r])/, '');
+    return s.replace(/^'(?=[\p{White_Space}\p{Cc}\p{Cf}\p{M}]*[=+\-@\t\r])/u, '');
   }
 
   function parseCsv(text) {
@@ -241,11 +244,11 @@
   function transcriptToCsv(t) {
     const lines = [csvEscape('kind') + ',' + csvEscape(t.kind)];
     for (const k of Object.keys(t.meta).sort()) {
-      lines.push('meta,' + csvEscape(k) + ',' + csvEscape(metaValueToText(t.meta[k])));
+      lines.push('meta,' + csvEscape(k) + ',' + csvEscape(typeof t.meta[k] === 'number' ? t.meta[k] : metaValueToText(t.meta[k])));
     }
     lines.push(RECORD_KEYS.join(','));
     for (const r of t.records) {
-      lines.push(RECORD_COLUMNS.map(c => csvEscape(cellText(r[c.key]))).join(','));
+      lines.push(RECORD_COLUMNS.map(c => csvEscape(typeof r[c.key] === 'number' ? r[c.key] : cellText(r[c.key]))).join(','));
     }
     lines.push('signature_sha256,' + t.signature_sha256);
     return lines.join('\n') + '\n';
