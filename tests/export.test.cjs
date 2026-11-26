@@ -373,3 +373,21 @@ test("CSV escape neutralizes invisible Unicode formula prefixes and keeps numeri
   assert.equal(back.records[0].snr_db, -12.5);
   assert.equal(exp.verifyTranscript(back).ok, true);
 });
+
+test("a __proto__ metadata key survives as data and cannot bypass the digest", () => {
+  const meta = JSON.parse('{"__proto__":7,"tool":"t"}');
+  const t = exp.buildTranscript(meta, [rec(0)]);
+  assert.equal(Object.prototype.hasOwnProperty.call(t.meta, "__proto__"), true);
+  assert.equal(t.meta.__proto__, 7);
+  assert.equal({}.polluted, undefined);
+  const back = exp.csvToTranscript(exp.transcriptToCsv(t));
+  assert.equal(Object.prototype.hasOwnProperty.call(back.meta, "__proto__"), true);
+  assert.equal(back.meta.__proto__, 7);
+  assert.equal(exp.verifyTranscript(back).ok, true);
+
+  const csv = exp.transcriptToCsv(exp.buildTranscript({ tool: "t" }, [rec(0)]));
+  const injected = csv.replace("signature_sha256,", "meta,__proto__,7\nsignature_sha256,");
+  const res = exp.verifyExport(injected);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "signature mismatch");
+});

@@ -110,6 +110,10 @@
     return dsp().sha256Hex(dsp().strToBytes(canonicalJson({ kind, meta, records })));
   }
 
+  function setOwnKey(obj, key, value) {
+    Object.defineProperty(obj, key, { value: value, writable: true, enumerable: true, configurable: true });
+  }
+
   function buildTranscript(meta, records) {
     if (!validateMeta(meta)) throw new TypeError('Invalid transcript metadata');
     if (!Array.isArray(records) || records.length > MAX_RECORDS ||
@@ -117,7 +121,7 @@
       throw new TypeError('Invalid transcript records');
     }
     const cleanMeta = {};
-    for (const k of Object.keys(meta).sort()) cleanMeta[k] = meta[k];
+    for (const k of Object.keys(meta).sort()) setOwnKey(cleanMeta, k, meta[k]);
     const cleanRecords = records.map(r => {
       const out = {};
       for (const col of RECORD_COLUMNS) out[col.key] = r[col.key];
@@ -281,7 +285,7 @@
     for (; i < rows.length; i++) {
       const r = rows[i];
       if (r[0] === 'kind' && r.length === 2) { kind = r[1]; continue; }
-      if (r[0] === 'meta' && r.length === 3) { meta[r[1]] = metaValueFromText(r[2]); continue; }
+      if (r[0] === 'meta' && r.length === 3) { setOwnKey(meta, r[1], metaValueFromText(r[2])); continue; }
       if (r[0] === 'signature_sha256' && r.length === 2) { signature = r[1]; continue; }
       if (header === null) { header = r; continue; }
       dataRows.push(r);
@@ -342,7 +346,7 @@
       const kindMatch = /^kind:\s*(.+)$/.exec(line);
       if (kindMatch) { kind = kindMatch[1].trim(); continue; }
       const metaMatch = /^meta\.([A-Za-z0-9_]{1,40}):\s*(.*)$/.exec(line);
-      if (metaMatch) { meta[metaMatch[1]] = metaValueFromText(mdUnescape(metaMatch[2])); continue; }
+      if (metaMatch) { setOwnKey(meta, metaMatch[1], metaValueFromText(mdUnescape(metaMatch[2]))); continue; }
       if (line.startsWith('|')) {
         const cells = mdSplitRow(line);
         if (cells.every(c => /^-+$/.test(c))) continue;
