@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { inflateSync } = require("node:zlib");
 
 // Escaped patterns keep the gate subject to the same rule as project text.
 const DASHES = /[\u2013\u2014]|&\u006ddash;|&\u006edash;|&#8(?:211|212);|&#x20(?:13|14);/i;
@@ -62,9 +63,43 @@ function mp4Metadata(buffer) {
   walk(0, buffer.length);
   return values.join("\n");
 }
+// Scan textual PNG metadata, never compressed picture bytes, for the same reason as MP4:
+// pixel data is not words or Unicode text.
+function pngMetadata(buffer) {
+  const values = [];
+  if (!buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    throw new Error("Not a PNG file");
+  }
+  let offset = 8;
+  while (offset + 12 <= buffer.length) {
+    const size = buffer.readUInt32BE(offset);
+    const type = buffer.toString("latin1", offset + 4, offset + 8);
+    const body = offset + 8, end = body + size;
+    if (end + 4 > buffer.length) throw new Error("Invalid PNG chunk size");
+    const data = buffer.subarray(body, end);
+    if (type === "tEXt") values.push(data.toString("latin1").replace("\0", ": "));
+    else if (type === "zTXt") {
+      const nul = data.indexOf(0);
+      if (nul < 0 || data[nul + 1] !== 0) throw new Error("Unsupported PNG text compression");
+      values.push(data.toString("latin1", 0, nul) + ": " + inflateSync(data.subarray(nul + 2)).toString("latin1"));
+    } else if (type === "iTXt") {
+      const keywordEnd = data.indexOf(0);
+      const languageEnd = data.indexOf(0, keywordEnd + 3);
+      const translatedEnd = data.indexOf(0, languageEnd + 1);
+      if (keywordEnd < 0 || languageEnd < 0 || translatedEnd < 0) throw new Error("Invalid PNG text chunk");
+      const text = data.subarray(translatedEnd + 1);
+      const decoded = data[keywordEnd + 1] === 1 ? inflateSync(text) : text;
+      values.push(data.toString("utf8", 0, keywordEnd) + ": " + decoded.toString("utf8"));
+    }
+    if (type === "IEND") break;
+    offset = end + 4;
+  }
+  return values.join("\n");
+}
 function projectText(root, relative) {
   const buffer = fs.readFileSync(path.join(root, relative));
   if (path.extname(relative).toLowerCase() === ".mp4") return mp4Metadata(buffer);
+  if (path.extname(relative).toLowerCase() === ".png") return pngMetadata(buffer);
   if (buffer.includes(0)) throw new Error("Unsupported binary metadata format: " + relative);
   return buffer.toString("utf8");
 }
@@ -78,4 +113,4 @@ function findings(root) {
   }
   return output;
 }
-module.exports = { DASHES, FORBIDDEN, PII, EMAIL, PHONE, SECRET, listProjectFiles, mp4Metadata, projectText, findings };
+module.exports = { DASHES, FORBIDDEN, PII, EMAIL, PHONE, SECRET, listProjectFiles, mp4Metadata, pngMetadata, projectText, findings };
